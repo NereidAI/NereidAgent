@@ -1,0 +1,50 @@
+# Copyright (C) 2026 NereidAI
+# SPDX-License-Identifier: Apache-2.0
+
+services:
+  nereid-agent:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        GOPROXY: ${GOPROXY:-}
+        ALPINE_MIRROR: ${ALPINE_MIRROR:-}
+        VERSION: ${NEREIDAGENT_VERSION:-0.0.0-dev}
+        GIT_SHA: ${GIT_SHA:-dev}
+    image: ghcr.io/nereidai/nereidagent:${NEREIDAGENT_VERSION:-0.0.0-dev}
+    pull_policy: build
+    container_name: nereid-agent
+    restart: unless-stopped
+    ports:
+      - "59751:59751"
+    volumes:
+      - ./res:/app/res:ro
+      - nereid-agent-data:/app/data
+    environment:
+      - EDGEX_SECURITY_SECRET_STORE=false
+      - WRITABLE_LOGLEVEL=INFO
+      - EDGEX_OVERWRITE_CONFIG=true
+      - SERVICE_HOST=0.0.0.0
+      - NEREIDAGENT_MODEL_BASEURL=${NEREIDAGENT_MODEL_BASEURL:-}
+      - NEREIDAGENT_MODEL_MODEL=${NEREIDAGENT_MODEL_MODEL:-model}
+      - NEREIDAGENT_MODEL_PROTOCOL=${NEREIDAGENT_MODEL_PROTOCOL:-openai-compatible}
+      - NEREIDAGENT_MODEL_TOOLCALLING=${NEREIDAGENT_MODEL_TOOLCALLING:-true}
+      - NEREIDAGENT_MODEL_TIMEOUTS=${NEREIDAGENT_MODEL_TIMEOUTS:-30}
+      - NEREIDAGENT_MODEL_MAXSTEPS=${NEREIDAGENT_MODEL_MAXSTEPS:-10}
+      - NEREIDAGENT_CORECOMMANDURL=${NEREIDAGENT_CORECOMMANDURL:-}
+      - NEREIDAGENT_COREMETADATAURL=${NEREIDAGENT_COREMETADATAURL:-}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - edgex-network
+
+networks:
+  edgex-network:
+    external: true
+    name: edgex_edgex-network
+
+volumes:
+  nereid-agent-data:

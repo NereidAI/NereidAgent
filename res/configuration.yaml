@@ -1,0 +1,51 @@
+# Copyright (C) 2026 NereidAI
+# SPDX-License-Identifier: Apache-2.0
+
+Writable:
+  LogLevel: "DEBUG"
+
+  InsecureSecrets:
+    HTTPS:
+      path: "https"
+      Secrets:
+        cert: ""
+        key: ""
+
+Service:
+  Host: localhost
+  Port: 59751
+  StartupMsg: "NereidAgent Application Service has started"
+
+HttpServer:
+  Protocol: "http"
+  SecretName: "https"
+  HTTPSCertName: "cert"
+  HTTPSKeyName: "key"
+
+Clients:
+  core-data:
+    Protocol: "http"
+    Host: "localhost"
+    Port: 59880
+  core-command:
+    UseMessageBus: true
+
+MessageBus:
+  Disabled: false
+  Optional:
+    ClientId: "nereid-agent"
+
+Trigger:
+  PublishTopic: ""
+
+# Model endpoint contract (docs/design.md section 3). Only these fields.
+NereidAgent:
+  Model:
+    BaseURL: "<openai-compatible base url>"
+    Model: "model"
+    Protocol: "openai-compatible"
+    ToolCalling: true
+    TimeoutS: 30
+    MaxSteps: 10
+  CoreCommandURL: ""
+  CoreMetadataURL: ""
