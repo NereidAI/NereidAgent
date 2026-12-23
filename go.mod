@@ -7,7 +7,7 @@ go 1.27.3
 
 require (
 	github.com/edgexfoundry/app-functions-sdk-go/v4 v4.0.2
-	github.com/labstack/echo/v4 v4.16.5
+	github.com/labstack/echo/v4 v4.16.6
 )
 
 require (
