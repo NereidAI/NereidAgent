@@ -2,6 +2,19 @@
 
 # NereidAgent
 
+[![CI](https://github.com/NereidAI/NereidAgent/actions/workflows/ci.yml/badge.svg)](https://github.com/NereidAI/NereidAgent/actions/workflows/ci.yml)
+[![Dev Images](https://github.com/NereidAI/NereidAgent/actions/workflows/publish-dev.yml/badge.svg)](https://github.com/NereidAI/NereidAgent/actions/workflows/publish-dev.yml)
+[![Release](https://github.com/NereidAI/NereidAgent/actions/workflows/release.yml/badge.svg)](https://github.com/NereidAI/NereidAgent/actions/workflows/release.yml)
+[![DCO](https://github.com/NereidAI/NereidAgent/actions/workflows/dco.yml/badge.svg)](https://github.com/NereidAI/NereidAgent/actions/workflows/dco.yml)
+[![Go Report Card](https://goreportcard.com/badge/github.com/nereidai/nereidagent)](https://goreportcard.com/report/github.com/nereidai/nereidagent)
+[![License](https://img.shields.io/github/license/NereidAI/NereidAgent)](LICENSE)
+[![Architectures](https://img.shields.io/badge/arch-amd64%20%7C%20arm64-627185?logo=linux&logoColor=white)](https://github.com/NereidAI/NereidAgent/actions/workflows/release.yml)
+[![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Go Reference](https://pkg.go.dev/badge/github.com/nereidai/nereidagent.svg)](https://pkg.go.dev/github.com/nereidai/nereidagent)
+[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-fe519e?logo=conventionalcommits&logoColor=white)](https://www.conventionalcommits.org/)
+[![GHCR image](https://img.shields.io/badge/GHCR-image-2496ED?logo=docker&logoColor=white)](https://github.com/NereidAI/NereidAgent/pkgs/container/nereidagent)
+[![EdgeX Foundry](https://img.shields.io/badge/EdgeX-4.0-blue.svg)](https://www.edgexfoundry.org/)
+
 Status: **design only — no runtime code yet.** This repository is the
 handoff target for a separate EdgeX App Service named `nereid-agent`
 (new repo `NereidAgent`, service key `nereid-agent`, binary
@@ -46,15 +59,6 @@ design.
 5. Physical `write` requires a confirmation token; every invocation is
    audited. Emergency stop is a separate deterministic route.
 
-## Documentation
-
-- [Design](docs/design.md) — decisions, naming, model endpoint
-  contract, confirmation policy, prototype acceptance.
-- [Device Connect evaluation](docs/device-connect-evaluation.md) —
-  source: `NereidRobot/docs/development/device-connect-evaluation.md`.
-- [EdgeX SDK Go analysis](docs/edgex-sdk-go-analysis.md) — source:
-  `NereidEdge/docs/research/edgex-sdk-go-analysis.md`.
-
 ## Next steps
 
 1. Verify the model endpoint's tool-calling capability per deployment
@@ -62,6 +66,21 @@ design.
    `--tool-call-parser` absent).
 2. Verify whether the Device Connect Python SDK supports dynamic
    registration of EdgeX devices/functions.
-3. Build the `cmd/nereid-agent` skeleton with the layout in
-   `docs/design.md` §1.2, plus unit tests against a fake OpenAI
-   endpoint and a fake EdgeX core-command.
+3. Build the `cmd/nereid-agent` skeleton, plus unit tests against a
+   fake OpenAI endpoint and a fake EdgeX core-command.
+
+## License
+
+NereidAgent is licensed under the Apache License, Version 2.0. See
+[LICENSE](LICENSE) and [NOTICE](NOTICE) for the license and
+attribution notices.
+
+## Acknowledgments
+
+NereidAgent builds on [EdgeX Foundry](https://www.edgexfoundry.org/),
+the vendor-neutral open-source edge IoT framework hosted by the Linux
+Foundation. It is implemented as an EdgeX Application Service on top
+of `app-functions-sdk-go` and the `go-mod-*` support libraries. The
+EdgeX source code is available at
+[github.com/edgexfoundry](https://github.com/edgexfoundry). NereidAgent
+is an independent work, not part of, or endorsed by, EdgeX Foundry.
