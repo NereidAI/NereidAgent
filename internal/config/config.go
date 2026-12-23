@@ -25,7 +25,7 @@ type NereidAgentConfig struct {
 	CoreCommandURL string
 	// CoreMetadataURL is the base URL of the EdgeX core-metadata service.
 	// Empty means the EdgeX docker-network default
-	// (http://edgex-core-metadata:59869).
+	// (http://edgex-core-metadata:59881).
 	CoreMetadataURL string
 }
 

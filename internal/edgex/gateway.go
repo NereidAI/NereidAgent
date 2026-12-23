@@ -40,7 +40,7 @@ func New(coreCommandURL, coreMetadataURL string) *Gateway {
 		coreCommandURL = "http://edgex-core-command:59882"
 	}
 	if coreMetadataURL == "" {
-		coreMetadataURL = "http://edgex-core-metadata:59869"
+		coreMetadataURL = "http://edgex-core-metadata:59881"
 	}
 	return &Gateway{
 		coreCommandURL:  coreCommandURL,
