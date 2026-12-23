@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/nereidai/nereidagent/internal/confirm"
 	"github.com/nereidai/nereidagent/internal/edgex"
 )
 
@@ -30,13 +31,14 @@ func MetaTools() []ToolDef {
 		{Name: "describe_fleet", Description: "Describe the fleet", Parameters: map[string]any{"type": "object"}},
 		{Name: "list_devices", Description: "List devices, optionally filtered by device_type and location", Parameters: map[string]any{"type": "object", "properties": map[string]any{"device_type": map[string]any{"type": "string"}, "location": map[string]any{"type": "string"}}}},
 		{Name: "get_device_functions", Description: "Get functions for a device", Parameters: map[string]any{"type": "object", "properties": map[string]any{"device_id": map[string]any{"type": "string"}}}},
-		{Name: "invoke_device", Description: "Invoke a device function", Parameters: map[string]any{"type": "object", "properties": map[string]any{"device_id": map[string]any{"type": "string"}, "function": map[string]any{"type": "string"}, "args": map[string]any{"type": "object"}}}},
+		{Name: "invoke_device", Description: "Invoke a device function. Physical writes require a confirmation token", Parameters: map[string]any{"type": "object", "properties": map[string]any{"device_id": map[string]any{"type": "string"}, "function": map[string]any{"type": "string"}, "args": map[string]any{"type": "object"}, "confirm_token": map[string]any{"type": "string"}}}},
 	}
 }
 
 // NativeProvider implements the four meta-tools natively against EdgeX.
 type NativeProvider struct {
 	Gateway *edgex.Gateway
+	Confirm *confirm.Manager
 }
 
 // Call dispatches a meta-tool call.
@@ -62,10 +64,60 @@ func (p *NativeProvider) Call(name string, args map[string]any) (any, error) {
 		}
 		return map[string]any{"device_id": id, "functions": cmds}, nil
 	case "invoke_device":
-		return nil, fmt.Errorf("invoke_device: requires confirmation for physical writes")
+		return p.invokeDevice(args)
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
 	}
+}
+
+func (p *NativeProvider) invokeDevice(args map[string]any) (any, error) {
+	device, _ := args["device_id"].(string)
+	function, _ := args["function"].(string)
+	nested, _ := args["args"].(map[string]any)
+	if nested == nil {
+		nested = map[string]any{}
+	}
+	switch function {
+	case "read":
+		val, err := p.Gateway.Read(device, "read")
+		if err != nil {
+			return nil, err
+		}
+		return val, nil
+	case "write":
+		if token, ok := args["confirm_token"].(string); ok && token != "" {
+			return p.confirmWrite(token, device, nested)
+		}
+		// First call: issue a confirmation token, do not write yet.
+		value := nested["value"]
+		token := p.Confirm.IssueFor(device, function, value)
+		p.Confirm.Audit(fmt.Sprintf("invoke_device write pending device=%s token=%s", device, token))
+		return map[string]any{
+			"confirmation_required": true,
+			"confirm_token":         token,
+			"device_id":             device,
+			"function":              function,
+		}, nil
+	default:
+		return nil, fmt.Errorf("unknown function %q", function)
+	}
+}
+
+// ConfirmWrite consumes a confirmation token and performs the write.
+func (p *NativeProvider) confirmWrite(token, device string, nested map[string]any) (any, error) {
+	pending, ok := p.Confirm.Confirm(token)
+	if !ok {
+		return nil, fmt.Errorf("invalid or expired confirmation token")
+	}
+	value := nested["value"]
+	if value == nil {
+		value = pending.Value
+	}
+	if err := p.Gateway.Write(device, "write", value); err != nil {
+		return nil, err
+	}
+	p.Confirm.Audit(fmt.Sprintf("invoke_device write confirmed device=%s", device))
+	return map[string]any{"written": true, "device_id": device}, nil
 }
 
 // MarshalArgs encodes tool arguments to JSON.

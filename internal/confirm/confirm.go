@@ -12,25 +12,36 @@ import (
 	"sync"
 )
 
-// Token is a one-time confirmation token.
-type Token struct {
-	ID string
+// Pending is a physical write awaiting confirmation.
+type Pending struct {
+	Device  string
+	Command string
+	Value   any
 }
 
 // Manager issues and consumes confirmation tokens.
 type Manager struct {
 	mu      sync.Mutex
-	pending map[string]bool
+	pending map[string]Pending
 	audit   []string
 }
 
 // New creates a Manager.
 func New() *Manager {
-	return &Manager{pending: map[string]bool{}}
+	return &Manager{pending: map[string]Pending{}}
 }
 
 // Issue creates a confirmation token for a pending physical write.
 func (m *Manager) Issue() string {
+	return m.issue(Pending{})
+}
+
+// IssueFor creates a confirmation token for a pending write.
+func (m *Manager) IssueFor(device, command string, value any) string {
+	return m.issue(Pending{Device: device, Command: command, Value: value})
+}
+
+func (m *Manager) issue(p Pending) string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		panic(fmt.Sprintf("rand: %v", err))
@@ -38,20 +49,28 @@ func (m *Manager) Issue() string {
 	id := hex.EncodeToString(b[:])
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.pending[id] = true
+	m.pending[id] = p
 	return id
 }
 
-// Confirm consumes a token. Returns false if the token is unknown or already used.
-func (m *Manager) Confirm(id string) bool {
+// PendingWrite returns the pending write for a token.
+func (m *Manager) PendingWrite(id string) (Pending, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	ok, exists := m.pending[id]
-	if !exists || !ok {
-		return false
+	p, ok := m.pending[id]
+	return p, ok
+}
+
+// Confirm consumes a token. Returns the pending write and true if valid.
+func (m *Manager) Confirm(id string) (Pending, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.pending[id]
+	if !ok {
+		return Pending{}, false
 	}
 	delete(m.pending, id)
-	return true
+	return p, true
 }
 
 // Audit records an invocation decision.

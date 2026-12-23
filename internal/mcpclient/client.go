@@ -7,7 +7,6 @@
 package mcpclient
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -23,8 +22,8 @@ type Client struct {
 	next int
 }
 
-// New starts the bridge command and initializes the JSON-RPC session.
-// The bridge is a Python Device Connect MCP server (stdio).
+// New starts the bridge command. The bridge is a Python Device Connect
+// MCP server (stdio).
 func New(command string, args ...string) (*Client, error) {
 	cmd := exec.Command(command, args...) //nolint:gosec
 	stdin, err := cmd.StdinPipe()
@@ -41,16 +40,36 @@ func New(command string, args ...string) (*Client, error) {
 	return &Client{cmd: cmd, enc: json.NewEncoder(stdin), dec: json.NewDecoder(stdout)}, nil
 }
 
+// Initialize performs the MCP initialize handshake.
+func (c *Client) Initialize() error {
+	_, err := c.call("initialize", map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "nereid-agent", "version": "0.0.0-dev"},
+	})
+	return err
+}
+
 // Call invokes a tool on the bridge via JSON-RPC tools/call.
 func (c *Client) Call(name string, args map[string]any) (any, error) {
+	return c.call("tools/call", map[string]any{"name": name, "arguments": args})
+}
+
+// ListTools lists available tools via JSON-RPC tools/list.
+func (c *Client) ListTools() (any, error) {
+	return c.call("tools/list", map[string]any{})
+}
+
+// call sends one JSON-RPC request and reads one response.
+func (c *Client) call(method string, params map[string]any) (any, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.next++
 	req := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      c.next,
-		"method":  "tools/call",
-		"params":  map[string]any{"name": name, "arguments": args},
+		"method":  method,
+		"params":  params,
 	}
 	if err := c.enc.Encode(req); err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
@@ -59,8 +78,8 @@ func (c *Client) Call(name string, args map[string]any) (any, error) {
 	if err := c.dec.Decode(&resp); err != nil {
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
-	if err, ok := resp["error"]; ok {
-		return nil, fmt.Errorf("bridge error: %v", err)
+	if errVal, ok := resp["error"]; ok {
+		return nil, fmt.Errorf("bridge error: %v", errVal)
 	}
 	return resp["result"], nil
 }
@@ -73,5 +92,12 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// _ keeps bufio import for future framing helpers.
-var _ = bufio.NewReader
+// Provider adapts Client to the tools.ToolProvider interface.
+type Provider struct {
+	Client *Client
+}
+
+// Call dispatches a meta-tool call through the MCP bridge.
+func (p *Provider) Call(name string, args map[string]any) (any, error) {
+	return p.Client.Call(name, args)
+}

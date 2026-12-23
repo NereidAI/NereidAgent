@@ -63,6 +63,13 @@ func (l *Loop) Run(prompt string) (string, error) {
 				l.confirm.Audit(fmt.Sprintf("tool %s failed: %v", tc.Function.Name, err))
 				return "", fmt.Errorf("tool %s: %w", tc.Function.Name, err)
 			}
+			if m, ok := result.(map[string]any); ok {
+				if _, pending := m["confirmation_required"]; pending {
+					// Physical write: stop and surface the token; the
+					// second request must confirm it explicitly.
+					return fmt.Sprintf("confirmation required: %v", m), nil
+				}
+			}
 			l.confirm.Audit(fmt.Sprintf("tool %s ok", tc.Function.Name))
 			messages = append(messages, model.Message{
 				Role:       "tool",

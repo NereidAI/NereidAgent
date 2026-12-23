@@ -8,10 +8,10 @@ import "testing"
 func TestTokenOneTime(t *testing.T) {
 	m := New()
 	id := m.Issue()
-	if !m.Confirm(id) {
+	if _, ok := m.Confirm(id); !ok {
 		t.Fatal("first confirm should succeed")
 	}
-	if m.Confirm(id) {
+	if _, ok := m.Confirm(id); ok {
 		t.Fatal("second confirm should fail")
 	}
 	m.Audit("write ok")

@@ -80,6 +80,32 @@ func (a *app) createAndRun() int {
 		return -1
 	}
 
+	// Second request: confirm a pending physical write by token.
+	if err := svc.AddCustomRoute("/api/v4/agent/confirm", interfaces.Unauthenticated, func(c echo.Context) error {
+		var req struct {
+			ConfirmToken string         `json:"confirm_token"`
+			DeviceID     string         `json:"device_id"`
+			Function     string         `json:"function"`
+			Args         map[string]any `json:"args"`
+		}
+		if err := c.Bind(&req); err != nil {
+			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+		}
+		res, err := provider.Call("invoke_device", map[string]any{
+			"device_id":     req.DeviceID,
+			"function":      req.Function,
+			"args":          req.Args,
+			"confirm_token": req.ConfirmToken,
+		})
+		if err != nil {
+			return c.JSON(http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
+		}
+		return c.JSON(http.StatusOK, res)
+	}, http.MethodPost); err != nil {
+		lc.Errorf("AddCustomRoute /api/v4/agent/confirm failed: %s", err.Error())
+		return -1
+	}
+
 	// Deterministic emergency stop: separate route, never via the LLM.
 	if err := svc.AddCustomRoute("/api/v4/agent/emergency-stop", interfaces.Unauthenticated, func(c echo.Context) error {
 		confirmMgr.Audit("emergency-stop requested")
