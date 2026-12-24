@@ -15,6 +15,7 @@ from .agent import Loop
 from .config import ServiceConfig
 from .confirm import Manager
 from .model import Client
+from .edgex import EdgexBackend
 from .tools import DcProvider, default_backend
 
 SERVICE_KEY = "nereid-agent"
@@ -76,7 +77,22 @@ class App:
             auth_header=model.AuthHeader,
             auth_scheme=model.AuthScheme,
         )
-        provider = DcProvider(default_backend(), self.confirm)
+        # Default backend is EdgeX (core-metadata/core-command); the
+        # Device Connect mesh is opt-in via NEREIDAGENT_BACKEND=dc.
+        if os.environ.get("NEREIDAGENT_BACKEND", "edgex").lower() == "dc":
+            backend: Any = default_backend()
+        else:
+            backend = EdgexBackend(
+                os.environ.get(
+                    "NEREIDAGENT_EDGE_X_CORE_METADATA_URL",
+                    "http://edgex-core-metadata:59881",
+                ),
+                os.environ.get(
+                    "NEREIDAGENT_EDGE_X_CORE_COMMAND_URL",
+                    "http://edgex-core-command:59882",
+                ),
+            )
+        provider = DcProvider(backend, self.confirm)
         self.loop = Loop(client, provider, self.confirm, model.MaxSteps)
 
         async def run_handler(req: Request) -> Any:
