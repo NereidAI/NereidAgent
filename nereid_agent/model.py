@@ -40,13 +40,13 @@ class Client:
         self,
         base_url: str,
         model: str,
-        timeout_s: int = 30,
+        timeout_s: int = 120,
         api_key: str = "",
         auth_header: str = "Authorization",
         auth_scheme: str = "Bearer",
     ) -> None:
         if not timeout_s or timeout_s <= 0:
-            timeout_s = 30
+            timeout_s = 120
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout_s
