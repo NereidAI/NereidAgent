@@ -9,22 +9,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
 
 // Device is an EdgeX device.
 type Device struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	DeviceType string `json:"deviceType,omitempty"`
-	Location   string `json:"location,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	ServiceName string `json:"serviceName,omitempty"`
+	ProfileName string `json:"profileName,omitempty"`
 }
 
-// Command is a device command.
+// Command is a device core command.
 type Command struct {
-	Name     string `json:"name"`
-	Commands []any  `json:"commands,omitempty"`
+	Name string `json:"name"`
 }
 
 // Gateway is a generic gateway client.
@@ -49,9 +49,9 @@ func New(coreCommandURL, coreMetadataURL string) *Gateway {
 	}
 }
 
-// ListDevices enumerates devices via core-metadata.
+// ListDevices enumerates devices via core-metadata GET /api/v3/device/all.
 func (g *Gateway) ListDevices() ([]Device, error) {
-	resp, err := g.hc.Get(g.coreMetadataURL + "/api/v3/devices?limit=100")
+	resp, err := g.hc.Get(g.coreMetadataURL + "/api/v3/device/all")
 	if err != nil {
 		return nil, fmt.Errorf("list devices: %w", err)
 	}
@@ -68,30 +68,36 @@ func (g *Gateway) ListDevices() ([]Device, error) {
 	return out.Devices, nil
 }
 
-// GetCommands enumerates commands for a device via core-metadata.
+// GetCommands enumerates core commands for a device via core-command.
 func (g *Gateway) GetCommands(deviceID string) ([]Command, error) {
-	resp, err := g.hc.Get(g.coreMetadataURL + "/api/v3/devices/" + deviceID)
+	resp, err := g.hc.Get(g.coreCommandURL + "/api/v3/device/name/" + url.PathEscape(deviceID))
 	if err != nil {
-		return nil, fmt.Errorf("get device: %w", err)
+		return nil, fmt.Errorf("get commands: %w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("get device: status %d", resp.StatusCode)
+		return nil, fmt.Errorf("get commands: status %d", resp.StatusCode)
 	}
-	var device map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&device); err != nil {
-		return nil, fmt.Errorf("decode device: %w", err)
+	var out struct {
+		DeviceCoreCommand struct {
+			CoreCommands []struct {
+				Name string `json:"name"`
+			} `json:"coreCommands"`
+		} `json:"deviceCoreCommand"`
 	}
-	// Commands are derived from the device's profile resources; the generic
-	// gateway exposes them as a named list. Dedicated mappings are a
-	// second batch.
-	cmds, _ := device["commands"].([]any)
-	return []Command{{Name: "commands", Commands: cmds}}, nil
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, fmt.Errorf("decode commands: %w", err)
+	}
+	cmds := make([]Command, 0, len(out.DeviceCoreCommand.CoreCommands))
+	for _, c := range out.DeviceCoreCommand.CoreCommands {
+		cmds = append(cmds, Command{Name: c.Name})
+	}
+	return cmds, nil
 }
 
-// Read reads a device/command value via core-command.
+// Read reads a device/command value via core-command GET.
 func (g *Gateway) Read(deviceName, command string) (any, error) {
-	resp, err := g.hc.Get(g.coreCommandURL + "/api/v3/device/" + deviceName + "/" + command + "?returnEvent=true")
+	resp, err := g.hc.Get(g.coreCommandURL + "/api/v3/device/name/" + url.PathEscape(deviceName) + "/" + url.PathEscape(command) + "?ds-returnevent=true")
 	if err != nil {
 		return nil, fmt.Errorf("read %s/%s: %w", deviceName, command, err)
 	}
@@ -106,18 +112,23 @@ func (g *Gateway) Read(deviceName, command string) (any, error) {
 	return out, nil
 }
 
-// Write writes a device/command value via core-command.
+// Write writes a device/command value via core-command PUT.
 func (g *Gateway) Write(deviceName, command string, value any) error {
 	body, err := json.Marshal(map[string]any{"value": value})
 	if err != nil {
 		return fmt.Errorf("marshal write: %w", err)
 	}
-	resp, err := g.hc.Post(g.coreCommandURL+"/api/v3/trigger/device/"+deviceName+"/"+command, "application/json", strings.NewReader(string(body)))
+	req, err := http.NewRequest(http.MethodPut, g.coreCommandURL+"/api/v3/device/name/"+url.PathEscape(deviceName)+"/"+url.PathEscape(command), strings.NewReader(string(body)))
+	if err != nil {
+		return fmt.Errorf("write %s/%s: %w", deviceName, command, err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := g.hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("write %s/%s: %w", deviceName, command, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("write %s/%s: status %d", deviceName, command, resp.StatusCode)
 	}
 	return nil
