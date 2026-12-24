@@ -43,7 +43,7 @@ class App:
 
         model = self.cfg.NereidAgent.Model
         if not model.ToolCalling:
-            service.logger().warning(
+            service.logger().warn(
                 "model tool_calling is not verified for this deployment"
             )
 
