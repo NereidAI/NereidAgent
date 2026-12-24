@@ -12,7 +12,7 @@
 2. Generic gateway device first: `list_devices`, `get_commands`,
    `read`, `write`. Dedicated EdgeX profile/command functions are a
    second batch, after a dynamic-registration check.
-3. Entry via `AddCustomRoute("/api/v4/agent/run")` on
+3. Entry via `AddCustomRoute("/api/v3/agent/run")` on
    `NewAppService("nereid-agent")`; no default pipeline.
 4. Model loop in `nereid_agent/agent.py`; meta-tools in
    `nereid_agent/tools.py` call `device-connect-agent-tools` in-process.

@@ -99,9 +99,9 @@ class App:
             return {"state": "stopped"}
 
         for route, handler in (
-            ("/api/v4/agent/run", run_handler),
-            ("/api/v4/agent/confirm", confirm_handler),
-            ("/api/v4/agent/emergency-stop", emergency_stop_handler),
+            ("/api/v3/agent/run", run_handler),
+            ("/api/v3/agent/confirm", confirm_handler),
+            ("/api/v3/agent/emergency-stop", emergency_stop_handler),
         ):
             try:
                 service.add_custom_route(route, False, handler, methods=["POST"])

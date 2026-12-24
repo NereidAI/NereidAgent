@@ -17,7 +17,7 @@ the deliverable. Run `make install && make test` to verify.
 
 ## Entry point
 
-- `NewAppService("nereid-agent")` + `AddCustomRoute("/api/v4/agent/run")`.
+- `NewAppService("nereid-agent")` + `AddCustomRoute("/api/v3/agent/run")`.
   No default pipeline.
 - Model loop in `nereid_agent/agent.py`; meta-tools in
   `nereid_agent/tools.py` call `device-connect-agent-tools`
