@@ -84,11 +84,12 @@ func (p *NativeProvider) invokeDevice(args map[string]any) (any, error) {
 			return nil, err
 		}
 		return val, nil
-	case "write":
+	default:
+		// Any other function is a physical write to a real EdgeX command
+		// (e.g. WriteInt16Value): first call issues a confirmation token.
 		if token, ok := args["confirm_token"].(string); ok && token != "" {
-			return p.confirmWrite(token, device, nested)
+			return p.confirmWrite(token, device, nested, function)
 		}
-		// First call: issue a confirmation token, do not write yet.
 		value := nested["value"]
 		token := p.Confirm.IssueFor(device, function, value)
 		p.Confirm.Audit(fmt.Sprintf("invoke_device write pending device=%s token=%s", device, token))
@@ -98,13 +99,11 @@ func (p *NativeProvider) invokeDevice(args map[string]any) (any, error) {
 			"device_id":             device,
 			"function":              function,
 		}, nil
-	default:
-		return nil, fmt.Errorf("unknown function %q", function)
 	}
 }
 
 // ConfirmWrite consumes a confirmation token and performs the write.
-func (p *NativeProvider) confirmWrite(token, device string, nested map[string]any) (any, error) {
+func (p *NativeProvider) confirmWrite(token, device string, nested map[string]any, command string) (any, error) {
 	pending, ok := p.Confirm.Confirm(token)
 	if !ok {
 		return nil, fmt.Errorf("invalid or expired confirmation token")
@@ -113,7 +112,7 @@ func (p *NativeProvider) confirmWrite(token, device string, nested map[string]an
 	if value == nil {
 		value = pending.Value
 	}
-	if err := p.Gateway.Write(device, "write", value); err != nil {
+	if err := p.Gateway.Write(device, command, value); err != nil {
 		return nil, err
 	}
 	p.Confirm.Audit(fmt.Sprintf("invoke_device write confirmed device=%s", device))

@@ -59,8 +59,8 @@ func (a *app) createAndRun() int {
 
 	// Generic gateway: native EdgeX clients.
 	gw := edgex.New(a.cfg.NereidAgent.CoreCommandURL, a.cfg.NereidAgent.CoreMetadataURL)
-	provider := &tools.NativeProvider{Gateway: gw}
 	confirmMgr := confirm.New()
+	provider := &tools.NativeProvider{Gateway: gw, Confirm: confirmMgr}
 	loop := agent.New(mc, provider, confirmMgr, a.cfg.NereidAgent.Model.MaxSteps)
 
 	if err := svc.AddCustomRoute("/api/v4/agent/run", interfaces.Unauthenticated, func(c echo.Context) error {

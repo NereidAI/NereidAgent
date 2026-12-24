@@ -22,7 +22,7 @@ func TestInvokeWriteRequiresConfirmation(t *testing.T) {
 	p := &NativeProvider{Gateway: edgex.New(srv.URL, srv.URL), Confirm: confirm.New()}
 
 	res, err := p.Call("invoke_device", map[string]any{
-		"device_id": "dev1", "function": "write", "args": map[string]any{"value": 42},
+		"device_id": "dev1", "function": "WriteInt16Value", "args": map[string]any{"value": 42},
 	})
 	if err != nil {
 		t.Fatalf("Call: %v", err)
@@ -36,7 +36,7 @@ func TestInvokeWriteRequiresConfirmation(t *testing.T) {
 	}
 	token, _ := m["confirm_token"].(string)
 	if _, err := p.Call("invoke_device", map[string]any{
-		"device_id": "dev1", "function": "write", "args": map[string]any{"value": 42}, "confirm_token": token,
+		"device_id": "dev1", "function": "WriteInt16Value", "args": map[string]any{"value": 42}, "confirm_token": token,
 	}); err != nil {
 		t.Fatalf("confirmed Call: %v", err)
 	}
@@ -44,7 +44,7 @@ func TestInvokeWriteRequiresConfirmation(t *testing.T) {
 		t.Fatalf("expected 1 write after confirmation, got %d", writes)
 	}
 	if _, err := p.Call("invoke_device", map[string]any{
-		"device_id": "dev1", "function": "write", "args": map[string]any{"value": 42}, "confirm_token": token,
+		"device_id": "dev1", "function": "WriteInt16Value", "args": map[string]any{"value": 42}, "confirm_token": token,
 	}); err == nil {
 		t.Fatal("token reuse should fail")
 	}
