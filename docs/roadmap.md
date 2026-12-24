@@ -3,7 +3,8 @@
 # NereidAgent Roadmap
 
 - Date: 2026-12-23 (Asia/Shanghai)
-- Status: design only. No runtime code yet.
+- Status: implemented in Python (EdgeX Python SDK + in-process
+  `device-connect-agent-tools`).
 
 ## First scenario and first cut
 
@@ -13,10 +14,8 @@
    second batch, after a dynamic-registration check.
 3. Entry via `AddCustomRoute("/api/v4/agent/run")` on
    `NewAppService("nereid-agent")`; no default pipeline.
-4. Model loop in `internal/agent`; tools in `internal/tools` +
-   `internal/edgex` (native EdgeX clients); `internal/mcpclient`
-   wraps a Device Connect MCP bridge (Python, stdio) behind the same
-   `ToolProvider` interface.
+4. Model loop in `nereid_agent/agent.py`; meta-tools in
+   `nereid_agent/tools.py` call `device-connect-agent-tools` in-process.
 5. Physical `write` requires a confirmation token; every invocation
    is audited. Emergency stop is a separate deterministic route.
 
@@ -27,9 +26,8 @@
    `--tool-call-parser` absent).
 2. Verify whether the Device Connect Python SDK supports dynamic
    registration of EdgeX devices/functions.
-3. Build the `cmd/nereid-agent` skeleton with the layout in
-   `docs/design.md` section 1.2, plus unit tests against a fake
-   OpenAI endpoint and a fake EdgeX core-command.
+3. Built: `nereid_agent/` package, plus unit tests against a fake
+   OpenAI endpoint and a fake Device Connect backend.
 
 ## Boundaries
 

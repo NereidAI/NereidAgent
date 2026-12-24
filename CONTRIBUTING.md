@@ -9,23 +9,13 @@ local toolchain, the commit rules, and the repository-specific conventions.
 
 ## Development setup
 
-- Go, matching the `go.mod` directive and the Dockerfile base image once
-  the skeleton lands.
-- golangci-lint is required by `make lint` and `make verify` once the
-  Makefile lands. The exact version is pinned in CI.
+- Python 3.10 (the EdgeX Python SDK fails on 3.11).
+- Dependencies: `pip install --ignore-requires-python -r requirements.txt -e ".[dev]"`.
 
 ## Build and test commands
 
-Only commands that exist in the repository are listed below. The
-`cmd/nereid-agent` skeleton, `Makefile`, `Dockerfile`, and
-`res/configuration.yaml` are the first deliverable; until they land, there
-is no build or test target to run.
-
-Once the skeleton lands, the expected gates are:
-
 ```bash
-# Aggregate local gate: gofmt check, go vet, golangci-lint, the full test
-# suite, and a linux/amd64 build. Run this before every submission.
+# Aggregate local gate: py_compile + pytest. Run before every submission.
 make verify
 
 # Individual gates.
@@ -59,7 +49,7 @@ trailer is missing.
 Every hand-written source file starts with an SPDX header using the comment
 form of its language:
 
-- Go, shell, YAML, workflows, the Makefile, and dotfiles use the `//` or `#`
+- Python, shell, YAML, workflows, the Makefile, and dotfiles use the `#`
   comment form with `Copyright (C) 2026 NereidAI` and
   `SPDX-License-Identifier: Apache-2.0`.
 - Markdown files use an HTML comment on the first line:
@@ -67,7 +57,7 @@ form of its language:
 - Shell scripts place the header immediately after the shebang line.
 
 Exceptions that intentionally carry no header: the `LICENSE` and `NOTICE`
-legal texts, JSON files, `go.mod`/`go.sum` and other generated lock files.
+legal texts, JSON files, and other generated lock files.
 
 ## Language rules
 

@@ -9,16 +9,17 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/nereidai/nereidagent)](https://goreportcard.com/report/github.com/nereidai/nereidagent)
 [![License](https://img.shields.io/github/license/NereidAI/NereidAgent)](LICENSE)
 [![Architectures](https://img.shields.io/badge/arch-amd64%20%7C%20arm64-627185?logo=linux&logoColor=white)](https://github.com/NereidAI/NereidAgent/actions/workflows/release.yml)
-[![Go](https://img.shields.io/badge/Go-1.27-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Python](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Go Reference](https://pkg.go.dev/badge/github.com/nereidai/nereidagent.svg)](https://pkg.go.dev/github.com/nereidai/nereidagent)
 [![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-fe519e?logo=conventionalcommits&logoColor=white)](https://www.conventionalcommits.org/)
 [![GHCR image](https://img.shields.io/badge/GHCR-image-2496ED?logo=docker&logoColor=white)](https://github.com/NereidAI/NereidAgent/pkgs/container/nereidagent)
 [![EdgeX Foundry](https://img.shields.io/badge/EdgeX-4.0-blue.svg)](https://www.edgexfoundry.org/)
 
-Status: **design only — no runtime code yet.** This repository is the
-handoff target for a separate EdgeX App Service named `nereid-agent`
-(new repo `NereidAgent`, service key `nereid-agent`, binary
-`cmd/nereid-agent`, Go module `github.com/nereidai/nereidagent`).
+Status: **implemented in Python.** `nereid-agent` is an EdgeX App Service
+built on the Python SDK (`app-functions-sdk-python`), importing
+`device-connect-agent-tools` in-process. Python 3.10 is required:
+the EdgeX Python SDK fails on 3.11, while Device Connect imports on
+3.10 despite declaring `>=3.11` (see `requirements.txt`).
 
 ## Purpose
 
@@ -52,10 +53,9 @@ design.
    second batch, after a dynamic-registration check.
 3. Entry via `AddCustomRoute("/api/v4/agent/run")` on
    `NewAppService("nereid-agent")`; no default pipeline.
-4. Model loop in `internal/agent`; tools in `internal/tools` +
-   `internal/edgex` (native EdgeX clients); `internal/mcpclient`
-   wraps a Device Connect MCP bridge (Python, stdio) behind the same
-   `ToolProvider` interface.
+4. Model loop in `nereid_agent/agent.py`; the four meta-tools in
+   `nereid_agent/tools.py` call `device-connect-agent-tools`
+   (`discover` / `invoke`) in-process — no stdio bridge.
 5. Physical `write` requires a confirmation token; every invocation is
    audited. Emergency stop is a separate deterministic route.
 
@@ -66,8 +66,8 @@ design.
    `--tool-call-parser` absent).
 2. Verify whether the Device Connect Python SDK supports dynamic
    registration of EdgeX devices/functions.
-3. Build the `cmd/nereid-agent` skeleton, plus unit tests against a
-   fake OpenAI endpoint and a fake EdgeX core-command.
+3. The Python package is built; unit tests cover a fake OpenAI
+   endpoint and a fake Device Connect backend.
 
 ## License
 

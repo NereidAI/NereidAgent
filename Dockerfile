@@ -1,39 +1,21 @@
 # Copyright (C) 2026 NereidAI
 # SPDX-License-Identifier: Apache-2.0
-
-# syntax=docker/dockerfile:1
-
-FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/golang:1.27.3-alpine3.24 AS builder
-
-ARG ALPINE_MIRROR=""
-RUN if [ -n "$ALPINE_MIRROR" ]; then \
-        sed -i "s|https*://dl-cdn.alpinelinux.org|$ALPINE_MIRROR|g" /etc/apk/repositories; \
-    fi \
-    && apk add --no-cache git ca-certificates
-
-ARG GOPROXY=""
-ENV GOPROXY=${GOPROXY} \
-    GOSUMDB=sum.golang.org \
-    GOWORK=off
-
-WORKDIR /build
-
-COPY go.mod go.sum ./
-RUN go mod download
-
-COPY . .
+# Python 3.10: the only version where the EdgeX Python SDK actually runs
+# (it fails on 3.11); device-connect-agent-tools imports on 3.10 despite
+# declaring >=3.11 (see requirements.txt).
+FROM python:3.10-slim AS builder
 
 ARG VERSION=0.0.0-dev
 ARG GIT_SHA=dev
-ARG TARGETOS
-ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
-    go build -ldflags "-s -w -X main.Version=${VERSION} -X main.GitSHA=${GIT_SHA}" \
-    -o nereid-agent ./cmd/nereid-agent \
-    && mkdir -p /build/data/logs
 
-FROM public.ecr.aws/docker/library/alpine:3.24.4
+WORKDIR /build
+COPY requirements.txt ./
+RUN pip install --no-cache-dir --ignore-requires-python -r requirements.txt
 
+COPY . .
+RUN pip install --no-cache-dir --no-deps -e .
+
+FROM python:3.10-slim
 ARG VERSION=0.0.0-dev
 ARG GIT_SHA=unknown
 ARG BUILD_DATE=""
@@ -53,17 +35,10 @@ LABEL license='SPDX-License-Identifier: Apache-2.0' \
       org.opencontainers.image.authors='NereidAI (https://github.com/NereidAI)'
 
 WORKDIR /app
-
-COPY LICENSE NOTICE /licenses/
-COPY --from=builder /etc/ssl/cert.pem /etc/ssl/cert.pem
-COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=builder /build/nereid-agent /app/nereid-agent
+COPY --from=builder /usr/local/lib/python3.10/site-packages /usr/local/lib/python3.10/site-packages
+COPY --from=builder /build/nereid_agent /app/nereid_agent
 COPY res /app/res
-COPY --from=builder --chown=1000:1000 /build/data /app/data
 
 USER 1000
-
 EXPOSE 59751
-
-ENTRYPOINT ["/app/nereid-agent"]
-CMD ["-cp=keeper.http://edgex-core-keeper:59890", "--registry"]
+ENTRYPOINT ["python", "-m", "nereid_agent.main"]

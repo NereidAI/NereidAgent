@@ -11,19 +11,17 @@ and Device Connect. It is separate from `nereid-edge`: do not add agent
 features to `nereid-edge`, and do not change its MQTT telemetry or
 northbound/southbound data handling.
 
-Status: design only. The `cmd/nereid-agent` skeleton, `Makefile`,
+Status: implemented. The Python package `nereid_agent`, `Makefile`,
 `Dockerfile`, `docker-compose.yaml`, and `res/configuration.yaml` are
-the first deliverable. This document records the deployment shape to
-implement; it does not describe a runnable service yet.
+the deliverable. Run `make install && make test` to verify.
 
 ## Entry point
 
 - `NewAppService("nereid-agent")` + `AddCustomRoute("/api/v4/agent/run")`.
   No default pipeline.
-- Model loop in `internal/agent`; tools in `internal/tools` +
-  `internal/edgex` (native EdgeX clients); `internal/mcpclient` wraps a
-  Device Connect MCP bridge (Python, stdio) behind the same
-  `ToolProvider` interface.
+- Model loop in `nereid_agent/agent.py`; meta-tools in
+  `nereid_agent/tools.py` call `device-connect-agent-tools`
+  (`discover` / `invoke`) in-process.
 
 ## Configuration
 

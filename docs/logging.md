@@ -20,8 +20,6 @@ unchanged.
 
 ## Status
 
-Design only. The `cmd/nereid-agent` skeleton, entrypoint, and
-`internal/confirm` audit-log implementation are the first
-deliverable. Container log bounding (`json-file` `max-size` /
-`max-file`) and any entrypoint log rotation are to be defined with
-the skeleton, not assumed from `NereidEdge`.
+Implemented: `nereid_agent/confirm.py` records the audit log in
+memory; container log bounding (`json-file` `max-size` / `max-file`)
+is set in `docker-compose.yaml`.

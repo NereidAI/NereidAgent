@@ -1,0 +1,115 @@
+# Copyright (C) 2026 NereidAI
+# SPDX-License-Identifier: Apache-2.0
+"""Entry point: nereid-agent App Service on the Python EdgeX SDK."""
+from __future__ import annotations
+
+import asyncio
+import os
+from typing import Any
+
+from fastapi import Request
+
+from app_functions_sdk_py.factory import new_app_service
+
+from .agent import Loop
+from .config import ServiceConfig
+from .confirm import Manager
+from .model import Client
+from .tools import DcProvider, default_backend
+
+SERVICE_KEY = "nereid-agent"
+VERSION = os.getenv("NEREIDAGENT_VERSION", "0.0.0-dev")
+
+
+class App:
+    def __init__(self) -> None:
+        self.service_key = SERVICE_KEY
+        self.service = None
+        self.cfg = ServiceConfig()
+        self.confirm = Manager()
+        self.loop: Loop | None = None
+
+    def create_and_run(self) -> int:
+        service, ok = new_app_service(self.service_key)
+        if not ok:
+            return -1
+        self.service = service
+        try:
+            service.load_custom_config(self.cfg, "NereidAgent")
+        except Exception as exc:  # noqa: BLE001
+            service.logger().error(f"failed load custom configuration: {exc}")
+            return -1
+
+        model = self.cfg.NereidAgent.Model
+        if not model.ToolCalling:
+            service.logger().warning(
+                "model tool_calling is not verified for this deployment"
+            )
+
+        client = Client(model.BaseURL, model.Model, model.TimeoutS)
+        provider = DcProvider(default_backend(), self.confirm)
+        self.loop = Loop(client, provider, self.confirm, model.MaxSteps)
+
+        async def run_handler(req: Request) -> Any:
+            body = await req.json()
+            answer = self.loop.run(body.get("prompt", ""))
+            return {"answer": answer}
+
+        async def confirm_handler(req: Request) -> Any:
+            body = await req.json()
+            return provider.call(
+                "invoke_device",
+                {
+                    "device_id": body.get("device_id", ""),
+                    "function": body.get("function", ""),
+                    "args": body.get("args") or {},
+                    "confirm_token": body.get("confirm_token", ""),
+                },
+            )
+
+        async def emergency_stop_handler(req: Request) -> Any:
+            # Deterministic stop: never via the LLM. Invoke the
+            # emergency_stop function on every device that exposes it.
+            self.confirm.audit("emergency-stop requested")
+            found = provider.call("get_device_functions", {"device_id": "*"})
+            device_ids = [
+                r.get("device_id", "")
+                for r in (found.get("results") or [])
+                if r.get("device_id")
+            ] or ["*"]
+            for device_id in device_ids:
+                try:
+                    provider.call(
+                        "invoke_device",
+                        {
+                            "device_id": device_id,
+                            "function": "emergency_stop",
+                            "args": {},
+                            "_skip_confirmation": True,
+                        },
+                    )
+                except Exception:  # noqa: BLE001 - best effort per device
+                    self.confirm.audit(f"emergency-stop failed device={device_id}")
+            return {"state": "stopped"}
+
+        for route, handler in (
+            ("/api/v4/agent/run", run_handler),
+            ("/api/v4/agent/confirm", confirm_handler),
+            ("/api/v4/agent/emergency-stop", emergency_stop_handler),
+        ):
+            try:
+                service.add_custom_route(route, False, handler, methods=["POST"])
+            except Exception as exc:  # noqa: BLE001
+                service.logger().error(f"AddCustomRoute {route} failed: {exc}")
+                return -1
+
+        asyncio.run(service.run())
+        return 0
+
+
+def main() -> None:
+    os._exit(App().create_and_run())
+
+
+if __name__ == "__main__":
+    main()

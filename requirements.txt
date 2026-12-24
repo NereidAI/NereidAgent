@@ -1,0 +1,9 @@
+# Python 3.10 is the only version that runs both stacks today:
+# app-functions-sdk-python breaks on 3.11 (dataclass mutable-default
+# error in contracts/dtos/requests/devicecommand.py), while
+# device-connect-agent-tools imports on 3.10 despite declaring
+# >=3.11 (its 3.11-only code, e.g. datetime.UTC, lives in the
+# device-side runtime, not the agent-tools path).
+# Install with: pip install --ignore-requires-python -r requirements.txt
+app-functions-sdk-py @ git+https://github.com/edgexfoundry/app-functions-sdk-python@main
+device-connect-agent-tools @ git+https://github.com/arm/device-connect@main#subdirectory=packages/device-connect-agent-tools

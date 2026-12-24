@@ -6,10 +6,15 @@ Writable:
 
   InsecureSecrets:
     HTTPS:
-      path: "https"
-      Secrets:
+      SecretName: "https"
+      SecretData:
         cert: ""
         key: ""
+    sqlite:
+      SecretName: "sqlite"
+      SecretData:
+        username: ""
+        password: ""
 
 Service:
   Host: localhost
@@ -27,8 +32,14 @@ Clients:
     Protocol: "http"
     Host: "localhost"
     Port: 59880
+  core-metadata:
+    Protocol: "http"
+    Host: "localhost"
+    Port: 59881
   core-command:
-    UseMessageBus: true
+    Protocol: "http"
+    Host: "localhost"
+    Port: 59882
 
 MessageBus:
   Disabled: false
@@ -38,14 +49,12 @@ MessageBus:
 Trigger:
   PublishTopic: ""
 
-# Model endpoint contract (docs/design.md section 3). Only these fields.
+# Model endpoint contract. Only these fields.
 NereidAgent:
   Model:
     BaseURL: "<openai-compatible base url>"
     Model: "model"
     Protocol: "openai-compatible"
-    ToolCalling: true
+    ToolCalling: false
     TimeoutS: 30
     MaxSteps: 10
-  CoreCommandURL: ""
-  CoreMetadataURL: ""

@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nereid-agent"
+version = "0.0.0-dev"
+description = "EdgeX App Service for natural-language control via Device Connect"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10,<3.11"
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["nereid_agent*"]
