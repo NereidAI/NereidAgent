@@ -7,7 +7,7 @@ import asyncio
 import os
 from typing import Any
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 
 from app_functions_sdk_py.factory import new_app_service
 
@@ -36,6 +36,7 @@ class App:
         self.service = service
         try:
             service.load_custom_config(self.cfg, "NereidAgent")
+            self.cfg.normalize()
         except Exception as exc:  # noqa: BLE001
             service.logger().error(f"failed load custom configuration: {exc}")
             return -1
@@ -52,20 +53,25 @@ class App:
 
         async def run_handler(req: Request) -> Any:
             body = await req.json()
-            answer = self.loop.run(body.get("prompt", ""))
-            return {"answer": answer}
+            try:
+                return {"answer": self.loop.run(body.get("prompt", ""))}
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         async def confirm_handler(req: Request) -> Any:
             body = await req.json()
-            return provider.call(
-                "invoke_device",
-                {
-                    "device_id": body.get("device_id", ""),
-                    "function": body.get("function", ""),
-                    "args": body.get("args") or {},
-                    "confirm_token": body.get("confirm_token", ""),
-                },
-            )
+            try:
+                return provider.call(
+                    "invoke_device",
+                    {
+                        "device_id": body.get("device_id", ""),
+                        "function": body.get("function", ""),
+                        "args": body.get("args") or {},
+                        "confirm_token": body.get("confirm_token", ""),
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         async def emergency_stop_handler(req: Request) -> Any:
             # Deterministic stop: never via the LLM. Invoke the

@@ -15,3 +15,6 @@ dist/
 
 # Local build acceleration fragment; use local.mk.example as the template
 /local.mk
+__pycache__/
+*.pyc
+.pytest_cache/

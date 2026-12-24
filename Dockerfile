@@ -7,10 +7,23 @@ FROM python:3.10-slim AS builder
 
 ARG VERSION=0.0.0-dev
 ARG GIT_SHA=dev
+# Proxy for apt/pip git clones (GitHub is often unreachable directly).
+ARG HTTP_PROXY=""
+ARG HTTPS_PROXY=""
+ENV http_proxy=${HTTP_PROXY} https_proxy=${HTTPS_PROXY} \
+    HTTP_PROXY=${HTTP_PROXY} HTTPS_PROXY=${HTTPS_PROXY}
+
+RUN apt-get update && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /build
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --ignore-requires-python -r requirements.txt
+# The EdgeX Python SDK's setup.py declares no dependencies; install them
+# from its own requirements.txt (fastapi, uvicorn, ...).
+RUN git clone --depth 1 https://github.com/edgexfoundry/app-functions-sdk-python /tmp/sdk \
+    && pip install --no-cache-dir -r /tmp/sdk/requirements.txt \
+    && rm -rf /tmp/sdk
 
 COPY . .
 RUN pip install --no-cache-dir --no-deps -e .
@@ -42,3 +55,4 @@ COPY res /app/res
 USER 1000
 EXPOSE 59751
 ENTRYPOINT ["python", "-m", "nereid_agent.main"]
+CMD ["-cp=keeper.http://edgex-core-keeper:59890", "--registry"]

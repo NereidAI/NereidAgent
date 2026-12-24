@@ -25,6 +25,31 @@ class NereidAgentConfig:
     Model: ModelConfig = field(default_factory=ModelConfig)
 
 
+def _coerce_model(raw: dict) -> ModelConfig:
+    """Env overrides arrive as strings; coerce to the declared types."""
+    data = dict(raw)
+    for key in ("TimeoutS", "MaxSteps"):
+        if key in data:
+            data[key] = int(data[key])
+    if "ToolCalling" in data and isinstance(data["ToolCalling"], str):
+        data["ToolCalling"] = data["ToolCalling"].lower() in ("true", "1", "yes")
+    return ModelConfig(**data)
+
+
 @dataclass
 class ServiceConfig:
     NereidAgent: NereidAgentConfig = field(default_factory=NereidAgentConfig)
+
+    def normalize(self) -> None:
+        """Coerce dict-loaded sections back into dataclasses.
+
+        The SDK's Configuration Provider path may leave nested sections
+        as plain dicts; accept both shapes.
+        """
+        if isinstance(self.NereidAgent, dict):
+            model = self.NereidAgent.get("Model") or {}
+            self.NereidAgent = NereidAgentConfig(
+                Model=_coerce_model(model) if isinstance(model, dict) else model
+            )
+        elif isinstance(self.NereidAgent.Model, dict):
+            self.NereidAgent.Model = _coerce_model(self.NereidAgent.Model)
