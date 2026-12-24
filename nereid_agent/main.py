@@ -54,14 +54,17 @@ class App:
         async def run_handler(req: Request) -> Any:
             body = await req.json()
             try:
-                return {"answer": self.loop.run(body.get("prompt", ""))}
+                # Model/tool calls block for tens of seconds; keep the
+                # event loop (and ping) responsive by running them in a thread.
+                return {"answer": await asyncio.to_thread(self.loop.run, body.get("prompt", ""))}
             except Exception as exc:  # noqa: BLE001
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         async def confirm_handler(req: Request) -> Any:
             body = await req.json()
             try:
-                return provider.call(
+                return await asyncio.to_thread(
+                    provider.call,
                     "invoke_device",
                     {
                         "device_id": body.get("device_id", ""),
