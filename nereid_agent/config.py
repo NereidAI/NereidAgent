@@ -44,8 +44,40 @@ class ServiceConfig:
         """Coerce dict-loaded sections back into dataclasses.
 
         The SDK's Configuration Provider path may leave nested sections
-        as plain dicts; accept both shapes.
+        as plain dicts; accept both shapes. Environment variables win
+        over stored config, since custom sections are not re-seeded
+        from the file once present in the Configuration Provider.
         """
+        import os
+
+        env = {
+            "BaseURL": os.environ.get("NEREIDAGENT_MODEL_BASEURL"),
+            "Model": os.environ.get("NEREIDAGENT_MODEL_MODEL"),
+            "Protocol": os.environ.get("NEREIDAGENT_MODEL_PROTOCOL"),
+            "ToolCalling": os.environ.get("NEREIDAGENT_MODEL_TOOLCALLING"),
+            "TimeoutS": os.environ.get("NEREIDAGENT_MODEL_TIMEOUTS"),
+            "MaxSteps": os.environ.get("NEREIDAGENT_MODEL_MAXSTEPS"),
+        }
+        if any(v not in (None, "") for v in env.values()):
+            raw = {}
+            if isinstance(self.NereidAgent, dict):
+                raw = dict(self.NereidAgent.get("Model") or {})
+            elif isinstance(self.NereidAgent.Model, dict):
+                raw = dict(self.NereidAgent.Model)
+            else:
+                raw = {
+                    "BaseURL": self.NereidAgent.Model.BaseURL,
+                    "Model": self.NereidAgent.Model.Model,
+                    "Protocol": self.NereidAgent.Model.Protocol,
+                    "ToolCalling": self.NereidAgent.Model.ToolCalling,
+                    "TimeoutS": self.NereidAgent.Model.TimeoutS,
+                    "MaxSteps": self.NereidAgent.Model.MaxSteps,
+                }
+            for key, value in env.items():
+                if value not in (None, ""):
+                    raw[key] = value
+            self.NereidAgent = NereidAgentConfig(Model=_coerce_model(raw))
+            return
         if isinstance(self.NereidAgent, dict):
             model = self.NereidAgent.get("Model") or {}
             self.NereidAgent = NereidAgentConfig(
