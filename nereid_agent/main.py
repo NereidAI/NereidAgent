@@ -47,7 +47,14 @@ class App:
                 "model tool_calling is not verified for this deployment"
             )
 
-        client = Client(model.BaseURL, model.Model, model.TimeoutS)
+        client = Client(
+            model.BaseURL,
+            model.Model,
+            model.TimeoutS,
+            api_key=model.ApiKey,
+            auth_header=model.AuthHeader,
+            auth_scheme=model.AuthScheme,
+        )
         provider = DcProvider(default_backend(), self.confirm)
         self.loop = Loop(client, provider, self.confirm, model.MaxSteps)
 

@@ -27,14 +27,39 @@ class Message:
 
 
 class Client:
-    """POST /v1/chat/completions against an OpenAI-compatible endpoint."""
+    """POST /v1/chat/completions against an OpenAI-compatible endpoint.
 
-    def __init__(self, base_url: str, model: str, timeout_s: int = 30) -> None:
+    Auth is generic: when ``api_key`` is set, it is sent as
+    ``{auth_header}: {auth_scheme} {api_key}`` (default
+    ``Authorization: Bearer``), covering OpenAI, DashScope/Qwen,
+    Volcengine Ark and similar services. Leave ``api_key`` empty for
+    unauthenticated local endpoints.
+    """
+
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        timeout_s: int = 30,
+        api_key: str = "",
+        auth_header: str = "Authorization",
+        auth_scheme: str = "Bearer",
+    ) -> None:
         if not timeout_s or timeout_s <= 0:
             timeout_s = 30
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout_s
+        self.api_key = api_key
+        self.auth_header = auth_header
+        self.auth_scheme = auth_scheme
+
+    @property
+    def _endpoint(self) -> str:
+        # Accept either a bare host or a base already ending in /v1.
+        if self.base_url.endswith("/v1"):
+            return f"{self.base_url}/chat/completions"
+        return f"{self.base_url}/v1/chat/completions"
 
     def chat(self, messages: list[Message], tools: list[dict[str, Any]]) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -46,10 +71,18 @@ class Client:
         }
         if tools:
             payload["tools"] = tools
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            value = (
+                f"{self.auth_scheme} {self.api_key}"
+                if self.auth_scheme
+                else self.api_key
+            )
+            headers[self.auth_header] = value
         req = urllib.request.Request(
-            f"{self.base_url}/v1/chat/completions",
+            self._endpoint,
             data=json.dumps(payload).encode(),
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:

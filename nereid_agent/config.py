@@ -18,6 +18,11 @@ class ModelConfig:
     ToolCalling: bool = False
     TimeoutS: int = 30
     MaxSteps: int = 10
+    # Generic auth: sent as "{AuthHeader}: {AuthScheme} {ApiKey}".
+    # Empty ApiKey means unauthenticated (local endpoints).
+    ApiKey: str = ""
+    AuthHeader: str = "Authorization"
+    AuthScheme: str = "Bearer"
 
 
 @dataclass
@@ -57,6 +62,9 @@ class ServiceConfig:
             "ToolCalling": os.environ.get("NEREIDAGENT_MODEL_TOOLCALLING"),
             "TimeoutS": os.environ.get("NEREIDAGENT_MODEL_TIMEOUTS"),
             "MaxSteps": os.environ.get("NEREIDAGENT_MODEL_MAXSTEPS"),
+            "ApiKey": os.environ.get("NEREIDAGENT_MODEL_API_KEY"),
+            "AuthHeader": os.environ.get("NEREIDAGENT_MODEL_AUTH_HEADER"),
+            "AuthScheme": os.environ.get("NEREIDAGENT_MODEL_AUTH_SCHEME"),
         }
         if any(v not in (None, "") for v in env.values()):
             raw = {}
@@ -72,6 +80,9 @@ class ServiceConfig:
                     "ToolCalling": self.NereidAgent.Model.ToolCalling,
                     "TimeoutS": self.NereidAgent.Model.TimeoutS,
                     "MaxSteps": self.NereidAgent.Model.MaxSteps,
+                    "ApiKey": self.NereidAgent.Model.ApiKey,
+                    "AuthHeader": self.NereidAgent.Model.AuthHeader,
+                    "AuthScheme": self.NereidAgent.Model.AuthScheme,
                 }
             for key, value in env.items():
                 if value not in (None, ""):

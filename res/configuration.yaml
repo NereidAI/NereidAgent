@@ -58,3 +58,8 @@ NereidAgent:
     ToolCalling: false
     TimeoutS: 30
     MaxSteps: 10
+    # Generic auth: "{AuthHeader}: {AuthScheme} {ApiKey}".
+    # Empty ApiKey = unauthenticated local endpoint.
+    ApiKey: ""
+    AuthHeader: "Authorization"
+    AuthScheme: "Bearer"
