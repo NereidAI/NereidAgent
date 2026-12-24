@@ -13,12 +13,14 @@ services:
         HTTPS_PROXY: ${HTTPS_PROXY:-}
     image: ghcr.io/nereidai/nereidagent:${NEREIDAGENT_VERSION:-0.0.0-dev}
     pull_policy: build
+    command: ["-cp=keeper.http://edgex-core-keeper:59890", "--registry", "-o"]
     container_name: nereid-agent
     restart: unless-stopped
     ports:
       - "59751:59751"
     volumes:
       - ./res:/app/res:ro
+      - ./nereid_agent:/app/nereid_agent:ro
       - nereid-agent-data:/app/data
     environment:
       - EDGEX_SECURITY_SECRET_STORE=false

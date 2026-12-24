@@ -17,7 +17,7 @@ Writable:
         password: ""
 
 Service:
-  Host: localhost
+  Host: "0.0.0.0"
   Port: 59751
   StartupMsg: "NereidAgent Application Service has started"
 
@@ -47,6 +47,7 @@ MessageBus:
     ClientId: "nereid-agent"
 
 Trigger:
+  Type: "http"
   PublishTopic: ""
 
 # Model endpoint contract. Only these fields.

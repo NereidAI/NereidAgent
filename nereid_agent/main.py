@@ -21,6 +21,26 @@ SERVICE_KEY = "nereid-agent"
 VERSION = os.getenv("NEREIDAGENT_VERSION", "0.0.0-dev")
 
 
+def _throttle_busy_watchers() -> None:
+    """Work around an SDK busy-spin: KeeperClient.watch_for_changes loops
+    on Queue.get_nowait() with no sleep, pinning a CPU core and starving
+    the event loop. Sleeping briefly on Empty throttles those watchers
+    without changing their semantics (they only react to new messages)."""
+    import queue
+    import time
+
+    original = queue.Queue.get_nowait
+
+    def get_nowait(self: queue.Queue) -> Any:  # type: ignore[valid-type]
+        try:
+            return original(self)
+        except queue.Empty:
+            time.sleep(0.2)
+            raise
+
+    queue.Queue.get_nowait = get_nowait  # type: ignore[method-assign]
+
+
 class App:
     def __init__(self) -> None:
         self.service_key = SERVICE_KEY
@@ -30,6 +50,7 @@ class App:
         self.loop: Loop | None = None
 
     def create_and_run(self) -> int:
+        _throttle_busy_watchers()
         service, ok = new_app_service(self.service_key)
         if not ok:
             return -1
@@ -108,13 +129,18 @@ class App:
                     self.confirm.audit(f"emergency-stop failed device={device_id}")
             return {"state": "stopped"}
 
+        async def ping_handler(req: Request) -> Any:
+            return {"serviceName": SERVICE_KEY, "ok": True}
+
         for route, handler in (
+            ("/api/v3/agent/ping", ping_handler),
             ("/api/v3/agent/run", run_handler),
             ("/api/v3/agent/confirm", confirm_handler),
             ("/api/v3/agent/emergency-stop", emergency_stop_handler),
         ):
             try:
-                service.add_custom_route(route, False, handler, methods=["POST"])
+                methods = ["GET", "POST"] if route == "/api/v3/agent/ping" else ["POST"]
+                service.add_custom_route(route, False, handler, methods=methods)
             except Exception as exc:  # noqa: BLE001
                 service.logger().error(f"AddCustomRoute {route} failed: {exc}")
                 return -1

@@ -5,8 +5,6 @@
 Only the model-endpoint contract is carried (base_url, model, protocol,
 tool_calling, timeout, max_steps). No vLLM or llama.cpp-specific flags.
 """
-from __future__ import annotations
-
 from dataclasses import dataclass, field
 
 
