@@ -16,8 +16,10 @@ from .config import ServiceConfig
 from .confirm import Manager
 from .model import Client
 from .edgex import EdgexBackend
-from .plan import execute_plan
+from .link import LinkClient, MockLinkClient
+from .plan import execute_plan, validate_plan
 from .sage import SageClient
+from .verify import verify_tool_calling
 from .tools import DcProvider, default_backend
 
 SERVICE_KEY = "nereid-agent"
@@ -71,14 +73,18 @@ class App:
                 "model tool_calling is not verified for this deployment"
             )
 
-        client = Client(
-            model.BaseURL,
-            model.Model,
-            model.TimeoutS,
-            api_key=model.ApiKey,
-            auth_header=model.AuthHeader,
-            auth_scheme=model.AuthScheme,
-        )
+        try:
+            client = Client(
+                model.BaseURL,
+                model.Model,
+                model.TimeoutS,
+                api_key=model.ApiKey,
+                auth_header=model.AuthHeader,
+                auth_scheme=model.AuthScheme,
+            )
+        except ValueError as exc:
+            service.logger().error(f"model endpoint rejected: {exc}")
+            return -1
         # Default backend is EdgeX (core-metadata/core-command); the
         # Device Connect mesh is opt-in via NEREIDAGENT_BACKEND=dc.
         if os.environ.get("NEREIDAGENT_BACKEND", "edgex").lower() == "dc":
@@ -161,9 +167,24 @@ class App:
             except Exception as exc:  # noqa: BLE001
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+        async def verify_handler(req: Request) -> Any:
+            return verify_tool_calling(client)
+
+        async def dispatch_handler(req: Request) -> Any:
+            body = await req.json()
+            try:
+                validate_plan(body)
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            link_url = os.environ.get("NEREIDAGENT_LINK_URL", "")
+            link = LinkClient(link_url) if link_url else MockLinkClient()
+            return link.dispatch(body)
+
         for route, handler in (
             ("/api/v3/agent/ping", ping_handler),
             ("/api/v3/agent/plan", plan_handler),
+            ("/api/v3/agent/verify", verify_handler),
+            ("/api/v3/agent/dispatch", dispatch_handler),
             ("/api/v3/agent/run", run_handler),
             ("/api/v3/agent/confirm", confirm_handler),
             ("/api/v3/agent/emergency-stop", emergency_stop_handler),
