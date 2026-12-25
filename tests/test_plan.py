@@ -65,6 +65,37 @@ def test_execute_plan_runs_read_steps():
     assert len(result["results"]) == 1
 
 
+class FailingBackend:
+    def discover(self, selector, **kwargs):
+        raise RuntimeError("edgex down")
+
+    def invoke(self, selector, params=None, **kwargs):
+        raise RuntimeError("edgex down")
+
+
+def test_execute_plan_failed_step_aborts_with_partial_results():
+    plan = make_plan()
+    plan["steps"] = [
+        {"step_id": "s1", "tool": "list_devices", "args": {}, "read_only": True, "confirmation_required": False},
+        {"step_id": "s2", "tool": "list_devices", "args": {}, "read_only": True, "confirmation_required": False},
+    ]
+    result = execute_plan(plan, DcProvider(FailingBackend(), Manager()), Manager())
+    assert result["status"] == "failed"
+    assert result["step"] == "s1"
+    assert "edgex down" in result["error"]
+
+
+def test_audit_persisted_to_jsonl(tmp_path):
+    path = tmp_path / "audit.jsonl"
+    manager = Manager(str(path))
+    manager.audit("hello")
+    manager.audit_event(plan_id="p1", result="done")
+    lines = path.read_text().strip().splitlines()
+    assert len(lines) == 2
+    assert '"event": "hello"' in lines[0]
+    assert '"plan_id": "p1"' in lines[1]
+
+
 def test_execute_plan_write_stops_for_confirmation():
     plan = make_plan()
     plan["steps"] = [

@@ -51,7 +51,9 @@ class App:
         self.service_key = SERVICE_KEY
         self.service = None
         self.cfg = ServiceConfig()
-        self.confirm = Manager()
+        self.confirm = Manager(
+            os.environ.get("NEREIDAGENT_AUDIT_PATH", "/app/data/audit.jsonl")
+        )
         self.loop: Loop | None = None
 
     def create_and_run(self) -> int:

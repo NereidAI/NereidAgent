@@ -39,6 +39,9 @@ services:
       - NEREIDAGENT_BACKEND=${NEREIDAGENT_BACKEND:-edgex}
       - NEREIDAGENT_EDGE_X_CORE_METADATA_URL=${NEREIDAGENT_EDGE_X_CORE_METADATA_URL:-http://edgex-core-metadata:59881}
       - NEREIDAGENT_EDGE_X_CORE_COMMAND_URL=${NEREIDAGENT_EDGE_X_CORE_COMMAND_URL:-http://edgex-core-command:59882}
+      - NEREIDAGENT_AUDIT_PATH=${NEREIDAGENT_AUDIT_PATH:-/app/data/audit.jsonl}
+      - NEREIDAGENT_SAGE_URL=${NEREIDAGENT_SAGE_URL:-}
+      - NEREIDAGENT_LINK_URL=${NEREIDAGENT_LINK_URL:-}
     logging:
       driver: json-file
       options:

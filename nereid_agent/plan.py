@@ -76,16 +76,39 @@ def execute_plan(plan: dict[str, Any], provider: DcProvider, confirm: Manager) -
     """
     validate_plan(plan)
     results = []
+    plan_id = plan["plan_id"]
     for step in plan["steps"]:
-        confirm.audit(f"plan {plan['plan_id']} step {step.get('step_id')} {step['tool']}")
-        result = provider.call(step["tool"], dict(step["args"]))
-        if isinstance(result, dict) and result.get("confirmation_required"):
+        step_id = step.get("step_id", "")
+        confirm.audit(f"plan {plan_id} step {step_id} {step['tool']}")
+        try:
+            result = provider.call(step["tool"], dict(step["args"]))
+        except Exception as exc:  # noqa: BLE001 - report and abort the Plan
+            confirm.audit_event(
+                plan_id=plan_id,
+                device_id=str(step.get("args", {}).get("device_id", "")),
+                result=f"failed:{exc}",
+            )
             return {
-                "plan_id": plan["plan_id"],
+                "plan_id": plan_id,
+                "status": "failed",
+                "step": step_id,
+                "error": str(exc),
+                "results": results,
+            }
+        if isinstance(result, dict) and result.get("confirmation_required"):
+            confirm.audit_event(
+                plan_id=plan_id,
+                device_id=str(step.get("args", {}).get("device_id", "")),
+                token_present=False,
+                result="confirmation_required",
+            )
+            return {
+                "plan_id": plan_id,
                 "status": "confirmation_required",
-                "step": step.get("step_id"),
+                "step": step_id,
                 "pending": result,
                 "results": results,
             }
         results.append(result)
-    return {"plan_id": plan["plan_id"], "status": "done", "results": results}
+    confirm.audit_event(plan_id=plan_id, result="done")
+    return {"plan_id": plan_id, "status": "done", "results": results}

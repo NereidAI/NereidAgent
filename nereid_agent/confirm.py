@@ -20,10 +20,11 @@ class Pending:
 class Manager:
     """Issues and consumes one-time confirmation tokens."""
 
-    def __init__(self) -> None:
+    def __init__(self, audit_path: str = "") -> None:
         self._lock = threading.Lock()
         self._pending: dict[str, Pending] = {}
         self._audit: list[str] = []
+        self._audit_path = audit_path
 
     def issue(self, device: str, function: str, value: Any = None) -> str:
         token = secrets.token_hex(16)
@@ -35,9 +36,26 @@ class Manager:
         with self._lock:
             return self._pending.pop(token, None)
 
+    def _persist(self, line: str) -> None:
+        if not self._audit_path:
+            return
+        import os
+
+        os.makedirs(os.path.dirname(self._audit_path) or ".", exist_ok=True)
+        with open(self._audit_path, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+
     def audit(self, entry: str) -> None:
+        import datetime
+
+        record = {
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "event": entry,
+        }
+        line = json.dumps(record, ensure_ascii=False)
         with self._lock:
-            self._audit.append(entry)
+            self._audit.append(line)
+            self._persist(line)
 
     def audit_event(
         self,
@@ -61,8 +79,10 @@ class Manager:
             "token_present": token_present,
             "result": result,
         }
+        line = json.dumps(entry, ensure_ascii=False)
         with self._lock:
-            self._audit.append(json.dumps(entry))
+            self._audit.append(line)
+            self._persist(line)
 
     def audit_log(self) -> list[str]:
         with self._lock:
