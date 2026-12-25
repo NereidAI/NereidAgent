@@ -16,6 +16,7 @@ from .config import ServiceConfig
 from .confirm import Manager
 from .model import Client
 from .edgex import EdgexBackend
+from .plan import execute_plan
 from .tools import DcProvider, default_backend
 
 SERVICE_KEY = "nereid-agent"
@@ -148,8 +149,16 @@ class App:
         async def ping_handler(req: Request) -> Any:
             return {"serviceName": SERVICE_KEY, "ok": True}
 
+        async def plan_handler(req: Request) -> Any:
+            body = await req.json()
+            try:
+                return execute_plan(body, provider, self.confirm)
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
         for route, handler in (
             ("/api/v3/agent/ping", ping_handler),
+            ("/api/v3/agent/plan", plan_handler),
             ("/api/v3/agent/run", run_handler),
             ("/api/v3/agent/confirm", confirm_handler),
             ("/api/v3/agent/emergency-stop", emergency_stop_handler),

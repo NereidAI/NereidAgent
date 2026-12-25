@@ -17,12 +17,13 @@ class Loop:
         client: Client,
         provider: DcProvider,
         confirm: Manager,
-        max_steps: int = 10,
+        max_steps: int = 3,
     ) -> None:
         self._client = client
         self._provider = provider
         self._confirm = confirm
-        self.max_steps = max_steps if max_steps and max_steps > 0 else 10
+        # Edge bound per the contract: max_steps <= 3.
+        self.max_steps = min(max_steps, 3) if max_steps and max_steps > 0 else 3
 
     def run(self, prompt: str) -> str:
         messages: list[Message] = [Message(role="user", content=prompt)]

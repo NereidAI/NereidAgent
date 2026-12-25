@@ -37,13 +37,26 @@ design.
   or northbound/southbound data handling.
 - EdgeX is one source of device data and commands, not the center of
   the design. No EdgeX data bridging, MQTT, or unified device governance.
-- Model access is only an OpenAI-compatible endpoint (`BaseURL`,
-  `Model`, `Protocol`, `ToolCalling`, timeout, max steps). No vLLM or
-  llama.cpp-specific internals. NereidForge-generated endpoints default
-  to no login / no TLS and must not be exposed to untrusted networks.
+- Model access is only an OpenAI-compatible **local** predictor
+  endpoint (`BaseURL`, `Model`, `Protocol`, `ToolCalling`, timeout,
+  max steps). Cloud model access is forbidden: large-scale planning is
+  `NereidPilot`'s job; this service fills Plan parameters and selects
+  among pre-approved tools. No vLLM or llama.cpp-specific internals.
+  NereidForge-generated endpoints default to no login / no TLS and
+  must not be exposed to untrusted networks.
 - Robot safety is deterministic and outside the LLM: emergency stop,
   obstacle avoidance, and collision protection must not depend on the
   model.
+
+## Contract (owned by NereidPilot)
+
+The shared execution contract — Plan envelope, meta-tool catalogue,
+Sage double gate, dispatch via NereidLink, and audit parity — is
+defined in [`NereidPilot/docs/contract.md`](../NereidPilot/docs/contract.md)
+with machine-readable schemas in
+[`NereidPilot/contracts/`](../NereidPilot/contracts/). This repo
+**cross-references** that contract; it does not redefine it. Changes
+to the contract go through `NereidPilot` first, then are adopted here.
 
 ## First scenario and first cut
 

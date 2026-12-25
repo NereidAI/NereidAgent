@@ -49,14 +49,17 @@ def test_write_requires_confirmation_token():
     assert backend.invoked[0][0] == "device(robot-001).function(move)"
 
 
-def test_read_skips_confirmation():
+def test_invoke_always_requires_confirmation():
+    # invoke_device is never read_only per the meta-tool catalogue,
+    # even for read-shaped functions like get_reading.
     backend = FakeBackend()
     provider = DcProvider(backend, Manager())
-    provider.call(
+    result = provider.call(
         "invoke_device",
         {"device_id": "sensor-001", "function": "get_reading", "args": {}},
     )
-    assert len(backend.invoked) == 1
+    assert result["confirmation_required"] is True
+    assert backend.invoked == []
 
 
 def test_unknown_tool():

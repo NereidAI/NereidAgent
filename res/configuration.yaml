@@ -58,7 +58,7 @@ NereidAgent:
     Protocol: "openai-compatible"
     ToolCalling: false
     TimeoutS: 120
-    MaxSteps: 10
+    MaxSteps: 3
     # Generic auth: "{AuthHeader}: {AuthScheme} {ApiKey}".
     # Empty ApiKey = unauthenticated local endpoint.
     ApiKey: ""

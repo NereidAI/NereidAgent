@@ -14,9 +14,10 @@ from .confirm import Manager
 
 logger = logging.getLogger(__name__)
 
-# Function names treated as read-only; anything else is a physical write
-# and requires a confirmation token.
-READ_ONLY_FUNCTIONS = {"read", "get", "get_reading", "status", "capture_image"}
+# invoke_device is always a physical write per the meta-tool catalogue:
+# read_only is decided by the catalogue, not by the model or the function
+# name. Every invoke requires a confirmation token (except the
+# deterministic emergency-stop bypass).
 
 
 def meta_tools() -> list[dict[str, Any]]:
@@ -124,7 +125,7 @@ class DcProvider:
         # Deterministic emergency stop bypasses the confirmation gate.
         if args.get("_skip_confirmation"):
             token = None
-        if function not in READ_ONLY_FUNCTIONS and not token and not args.get("_skip_confirmation"):
+        if not token and not args.get("_skip_confirmation"):
             # First call: issue a token, do not write yet.
             issued = self._confirm.issue(device_id, function, params.get("value"))
             self._confirm.audit(f"invoke_device write pending device={device_id} token={issued}")

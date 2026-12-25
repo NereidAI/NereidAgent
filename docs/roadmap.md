@@ -37,13 +37,18 @@
 - EdgeX is one source of device data and commands, not the center of
   the design. No EdgeX data bridging, MQTT, or unified device
   governance.
-- Model access is only an OpenAI-compatible endpoint. No vLLM or
-  llama.cpp-specific internals.
+- Model access is only an OpenAI-compatible **local** predictor
+  endpoint. Cloud model access is forbidden: planning is
+  `NereidPilot`'s job. No vLLM or llama.cpp-specific internals.
 - Robot safety is deterministic and outside the LLM: emergency stop,
   obstacle avoidance, and collision protection must not depend on
   the model.
 - The agent is the MCP client. It does not expose an `/mcp` server
   as the primary design.
+- The shared execution contract (Plan envelope, meta-tool catalogue,
+  Sage double gate, Link dispatch, audit) is owned by
+  [`NereidPilot/docs/contract.md`](../../NereidPilot/docs/contract.md);
+  this repo cross-references it and does not redefine it.
 
 ## Prototype acceptance
 

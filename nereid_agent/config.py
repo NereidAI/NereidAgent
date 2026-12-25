@@ -15,7 +15,7 @@ class ModelConfig:
     Protocol: str = "openai-compatible"
     ToolCalling: bool = False
     TimeoutS: int = 120
-    MaxSteps: int = 10
+    MaxSteps: int = 3
     # Generic auth: sent as "{AuthHeader}: {AuthScheme} {ApiKey}".
     # Empty ApiKey means unauthenticated (local endpoints).
     ApiKey: str = ""
