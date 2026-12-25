@@ -112,6 +112,30 @@ class EdgexBackend:
         ]
         return {"results": results, "count": len(results)}
 
+    def profile(self, device_id: str) -> dict[str, Any]:
+        """Fetch the dedicated EdgeX device profile for a device.
+
+        Second batch: profile/command details beyond the generic
+        gateway listing. Returns the raw profile payload.
+        """
+        if not device_id or device_id == "*":
+            return {}
+        payload = self._get_json(
+            f"{self._metadata}/api/v3/deviceprofile/name/{device_id}"
+        )
+        return payload.get("profile", {})
+
+    def command(self, device_id: str, command: str) -> dict[str, Any]:
+        """Fetch a single core-command entry for a device."""
+        payload = self._get_json(
+            f"{self._command}/api/v3/device/name/{device_id}"
+        )
+        commands = payload.get("deviceCoreCommand", {}).get("coreCommands", [])
+        for entry in commands:
+            if entry.get("name") == command:
+                return entry
+        return {}
+
     # -- invoke ----------------------------------------------------------
     def invoke(
         self, selector: str, params: dict[str, Any] | None = None, **kwargs: Any
