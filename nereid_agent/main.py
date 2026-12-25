@@ -17,6 +17,7 @@ from .confirm import Manager
 from .model import Client
 from .edgex import EdgexBackend
 from .plan import execute_plan
+from .sage import SageClient
 from .tools import DcProvider, default_backend
 
 SERVICE_KEY = "nereid-agent"
@@ -93,7 +94,11 @@ class App:
                     "http://edgex-core-command:59882",
                 ),
             )
-        provider = DcProvider(backend, self.confirm)
+        provider = DcProvider(
+            backend,
+            self.confirm,
+            SageClient(os.environ.get("NEREIDAGENT_SAGE_URL", "")),
+        )
         self.loop = Loop(client, provider, self.confirm, model.MaxSteps)
 
         async def run_handler(req: Request) -> Any:

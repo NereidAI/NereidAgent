@@ -11,6 +11,7 @@ import logging
 from typing import Any, Protocol
 
 from .confirm import Manager
+from .sage import SageClient
 
 logger = logging.getLogger(__name__)
 
@@ -89,9 +90,12 @@ class DcBackend(Protocol):
 class DcProvider:
     """Meta-tool provider over the in-process Device Connect mesh."""
 
-    def __init__(self, backend: DcBackend, confirm: Manager) -> None:
+    def __init__(
+        self, backend: DcBackend, confirm: Manager, sage: SageClient | None = None
+    ) -> None:
         self._backend = backend
         self._confirm = confirm
+        self._sage = sage
 
     def call(self, name: str, args: dict[str, Any]) -> Any:
         if name == "describe_fleet":
@@ -141,6 +145,23 @@ class DcProvider:
                 raise ValueError("invalid or expired confirmation token")
             if "value" not in params and pending.value is not None:
                 params = {**params, "value": pending.value}
+        # Double gate: local Sage re-evaluation before every write.
+        # Fail closed when the gate is unconfigured or denies.
+        if self._sage is not None:
+            try:
+                verdict = self._sage.evaluate("", device_id, function, params)
+            except Exception as exc:  # noqa: BLE001
+                self._confirm.audit(f"sage unavailable device={device_id}: {exc}")
+                raise RuntimeError(f"sage re-evaluation unavailable: {exc}") from exc
+            self._confirm.audit_event(
+                device_id=device_id,
+                decision_id=verdict.decision_id,
+                decision_version=verdict.version,
+                token_present=bool(token),
+                result=verdict.result,
+            )
+            if verdict.result != "allow":
+                raise RuntimeError(f"sage denied write device={device_id} ({verdict.result})")
         result = self._backend.invoke(
             f"device({device_id}).function({function})", params=params
         )

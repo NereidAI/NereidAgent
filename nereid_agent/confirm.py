@@ -3,6 +3,7 @@
 """Confirmation tokens for physical writes and the audit log."""
 from __future__ import annotations
 
+import json
 import secrets
 import threading
 from dataclasses import dataclass
@@ -37,6 +38,31 @@ class Manager:
     def audit(self, entry: str) -> None:
         with self._lock:
             self._audit.append(entry)
+
+    def audit_event(
+        self,
+        *,
+        plan_id: str = "",
+        decision_id: str = "",
+        decision_version: int = 0,
+        device_id: str = "",
+        token_present: bool = False,
+        result: str = "",
+    ) -> None:
+        """Structured audit entry with the contract's parity fields."""
+        import datetime
+
+        entry = {
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "plan_id": plan_id,
+            "decision_id": decision_id,
+            "decision_version": decision_version,
+            "device_id": device_id,
+            "token_present": token_present,
+            "result": result,
+        }
+        with self._lock:
+            self._audit.append(json.dumps(entry))
 
     def audit_log(self) -> list[str]:
         with self._lock:

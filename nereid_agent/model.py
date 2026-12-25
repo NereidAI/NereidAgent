@@ -3,11 +3,30 @@
 """OpenAI-compatible chat client. No vendor specifics."""
 from __future__ import annotations
 
+import ipaddress
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
+
+
+def is_local_endpoint(base_url: str) -> bool:
+    """True when the endpoint is localhost / LAN (local predictor only).
+
+    Cloud model access is forbidden by deployment policy: the edge
+    fills Plan parameters with a local predictor, it does not plan.
+    """
+    host = urllib.parse.urlparse(base_url).hostname or ""
+    if host in ("localhost", "::1"):
+        return True
+    if host.endswith(".local"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_private or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 @dataclass
@@ -44,7 +63,12 @@ class Client:
         api_key: str = "",
         auth_header: str = "Authorization",
         auth_scheme: str = "Bearer",
+        require_local: bool = True,
     ) -> None:
+        if require_local and not is_local_endpoint(base_url):
+            raise ValueError(
+                f"cloud model endpoints are forbidden at the edge: {base_url!r}"
+            )
         if not timeout_s or timeout_s <= 0:
             timeout_s = 120
         self.base_url = base_url.rstrip("/")
