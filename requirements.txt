@@ -18,6 +18,3 @@ marshmallow
 xmltodict
 requests
 websocket-client
-zeromq
-pika
-kafka-python
