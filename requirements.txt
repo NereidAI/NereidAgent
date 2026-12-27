@@ -15,3 +15,9 @@ pyformance
 cbor2
 dataclasses-json
 marshmallow
+xmltodict
+requests
+websocket-client
+zeromq
+pika
+kafka-python
