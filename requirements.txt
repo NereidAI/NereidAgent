@@ -7,3 +7,16 @@
 # Install with: pip install --ignore-requires-python -r requirements.txt
 app-functions-sdk-py @ git+https://github.com/edgexfoundry/app-functions-sdk-python@main
 device-connect-agent-tools @ git+https://github.com/arm/device-connect@main#subdirectory=packages/device-connect-agent-tools
+# Explicit dependency of the declarative capability adapter layer
+# (nereid_agent/capabilities/); previously present only transitively.
+PyYAML>=6.0
+# Transitive dependencies of app-functions-sdk-py
+pyformance
+cbor2
+dataclasses-json
+marshmallow
+xmltodict
+requests
+websocket-client
+numpy<2
+isodate

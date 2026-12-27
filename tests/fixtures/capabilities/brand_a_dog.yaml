@@ -1,0 +1,111 @@
+# Copyright (C) 2026 NereidAI
+# SPDX-License-Identifier: Apache-2.0
+# Fake brand A: a quadruped. Test fixture only - not auto-loaded by the
+# service (the default adapter directory is res/capabilities). Capability
+# ids, units and risk classes track NereidPilot robot-capabilities/v1@1.0.0;
+# rendering values are the Agent-local two-brand conformance fixture used
+# with vectors/canonical-hash.json canonical-hash/v1 (case CH-04).
+version: "nereidagent.capabilities/v1"
+
+match:
+  profile: "FakeQuadruped-A"
+  labels: ["brand-a", "quadruped"]
+
+capabilities:
+  locomotion.velocity:
+    risk: write
+    params:
+      vx_mps: {type: number, required: true, min: -2.0, max: 2.0, unit: "m/s"}
+      vy_mps: {type: number, required: false, default: 0.0, min: -2.0, max: 2.0, unit: "m/s"}
+      wz_radps: {type: number, required: true, min: -3.141592653589793, max: 3.141592653589793, unit: "rad/s"}
+    call:
+      function: "cmd_vel"
+      method: PUT
+      payload:
+        linear_x: "${vx_mps}"
+        linear_y: "${vy_mps}"
+        angular_z: "${wz_radps}"
+
+  locomotion.stop:
+    risk: stop
+    call:
+      function: "stop_motion"
+      method: PUT
+      payload: {"stop": true}
+
+  posture.set:
+    risk: write
+    params:
+      posture: {type: string, required: true, enum: ["stand", "lie", "sit"]}
+    call:
+      function: "set_posture"
+      method: PUT
+      payload:
+        posture:
+          value: "${posture}"
+          enum_map: {stand: 1, lie: 2, sit: 3}
+
+  navigation.goal:
+    risk: write
+    params:
+      x_m: {type: number, required: true, unit: "m"}
+      y_m: {type: number, required: true, unit: "m"}
+      theta_rad: {type: number, required: false, default: 0.0, unit: "rad"}
+      frame: {type: string, required: false, default: "map", enum: ["map", "odom"]}
+    call:
+      function: "nav_goal"
+      method: PUT
+      payload:
+        x: "${x_m}"
+        y: "${y_m}"
+        theta: "${theta_rad}"
+        frame: "${frame}"
+    response:
+      goal_id: "goalId"
+
+  navigation.cancel:
+    risk: write
+    params:
+      goal_id: {type: string, required: false}
+    call:
+      function: "nav_cancel"
+      method: PUT
+      payload:
+        goal_id: "${goal_id}"
+
+  status.battery:
+    risk: read
+    call:
+      function: "get_battery"
+      method: GET
+    response:
+      level_pct: "battery.level"
+      charging: "battery.charging"
+
+  status.pose:
+    risk: read
+    call:
+      function: "get_pose"
+      method: GET
+    response:
+      x_m: "pose.x"
+      y_m: "pose.y"
+      theta_rad: "pose.theta"
+      frame: "pose.frame"
+
+  navigation.status:
+    risk: read
+    call:
+      function: "get_nav_state"
+      method: GET
+    response:
+      goal_id: "goalId"
+      state: "state"
+      progress_pct: "progress"
+
+  emergency_stop:
+    risk: safety
+    call:
+      function: "emergency_stop"
+      method: PUT
+      payload: {"stop": true, "source": "agent-deterministic"}

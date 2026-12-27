@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 from .confirm import Manager
@@ -26,6 +27,8 @@ class Loop:
         self.max_steps = min(max_steps, 3) if max_steps and max_steps > 0 else 3
 
     def run(self, prompt: str) -> str:
+        run_id = f"run-{uuid.uuid4().hex[:12]}"
+        context = {"run_id": run_id}
         messages: list[Message] = [Message(role="user", content=prompt)]
         tools = meta_tools()
         for step in range(self.max_steps):
@@ -52,7 +55,7 @@ class Loop:
                 except json.JSONDecodeError:
                     args = {}
                 try:
-                    result = self._provider.call(tc.name, args)
+                    result = self._provider.call(tc.name, args, context=context)
                 except Exception as exc:  # noqa: BLE001 - surface as tool error
                     self._confirm.audit(f"tool {tc.name} failed: {exc}")
                     raise RuntimeError(f"tool {tc.name}: {exc}") from exc

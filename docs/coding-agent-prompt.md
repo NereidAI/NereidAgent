@@ -17,9 +17,10 @@ of the Nereid suite. Read these first, in order:
 ## What you build
 
 An **EdgeX 4.0.2 App Service** (Python 3.10, `app-functions-sdk-python`)
-that executes approved Plans from NereidPilot through the four
+that executes approved Plans from NereidPilot through the five permanent
 Device Connect meta-tools (`describe_fleet`, `list_devices`,
-`get_device_functions`, `invoke_device`). Agent decides **how to do it**.
+`get_device_functions`, `query_device`, `invoke_device`). Agent decides
+**how to do it**.
 
 ## Hard boundaries
 
@@ -33,8 +34,9 @@ Device Connect meta-tools (`describe_fleet`, `list_devices`,
   invent new device commands or targets.
 - **Double gate.** Re-evaluate locally through NereidSage before
   every write; cloud approval does not imply edge permission.
-- **Physical writes need a confirmation token**; every invocation is
-  audited. Emergency stop is a separate deterministic route.
+- **Physical writes need a one-time confirmation token or a durable
+  Mission execution grant** accepted by the local Mission service; every
+  invocation is audited. Emergency stop is a separate deterministic route.
 - **Separate from `NereidEdge`** (service key `nereid-edge`): do not
   add agent features there, and do not change its MQTT telemetry or
   northbound/southbound data handling.
@@ -44,7 +46,7 @@ Device Connect meta-tools (`describe_fleet`, `list_devices`,
 
 1. `AddCustomRoute("/api/v3/agent/run")` on
    `NewAppService("nereid-agent")`; no default pipeline.
-2. Model loop in `nereid_agent/agent.py`; the four meta-tools in
+2. Model loop in `nereid_agent/agent.py`; the five meta-tools in
    `nereid_agent/tools.py` call `device-connect-agent-tools`
    (`discover` / `invoke`) in-process — no stdio bridge.
 3. Generic gateway device first; dedicated EdgeX profile/command

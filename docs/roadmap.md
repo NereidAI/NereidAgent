@@ -54,7 +54,7 @@
 
 See `docs/design.md` section 5. A prototype is accepted only when a
 natural-language request reaches `nereid-agent` through a separate
-App Service using only the four meta-tools, the generic gateway
+App Service using only the approved meta-tool set, the generic gateway
 device works against a live EdgeX device, the model endpoint is
 configured only with the section 3 contract with a passing
 tool-calling check, a physical `write` requires confirmation and is

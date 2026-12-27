@@ -6,7 +6,9 @@
 
 `nereid-agent` is an EdgeX 4.0.2 App Service (service key `nereid-agent`,
 Python 3.10 + `app-functions-sdk-python`). It executes approved Plans
-from NereidPilot through the four Device Connect meta-tools, backed by
+from NereidPilot through the Device Connect meta-tools (the contracted
+four; Plan schema v2 adds the permanent read-only `query_device` fifth
+tool — see [capability-adapters.md](capability-adapters.md)), backed by
 the EdgeX generic gateway (core-metadata / core-command). It is
 separate from `nereid-edge`: do not add agent features there, and do
 not change its MQTT telemetry or northbound/southbound handling.
@@ -49,19 +51,34 @@ All runtime settings are environment variables (see `.env.example`):
   rejected at startup.
 - `NEREIDAGENT_BACKEND` — `edgex` (default) or `dc`.
 - `NEREIDAGENT_EDGE_X_CORE_METADATA_URL` / `_COMMAND_URL`.
-- `NEREIDAGENT_SAGE_URL` — local Sage `/evaluate`; empty fails closed
-  (writes blocked).
+- `NEREIDAGENT_CAPABILITIES_DIR` — declarative adapter YAML directory,
+  default `/app/res/capabilities` in the compose file (image default
+  `res/capabilities`); malformed files fail startup fast.
+- `NEREIDAGENT_SAGE_URL` — local Sage base URL; the client posts to
+  `/api/v1/sage/decisions/{NEREIDAGENT_SAGE_DECISION_ID}/evaluate`.
+  Ordinary writes fail closed when the URL or decision id is empty.
+- `NEREIDAGENT_SAGE_DECISION_ID` — pre-provisioned edge step-gate
+  decision id (the live lab Sage currently exposes `step-gate v1`).
 - `NEREIDAGENT_LINK_URL` — Link `command_task`; empty uses the mock.
 - `NEREIDAGENT_AUDIT_PATH` — JSONL audit file, default
   `/app/data/audit.jsonl` on the `nereid-agent-data` volume.
 
 ## Confirmation and audit
 
-Every physical write requires a one-time confirmation token issued on
+Ordinary physical writes require a one-time confirmation token issued on
 the first `invoke_device` call and consumed by `/api/v3/agent/confirm`.
-Each invocation is appended as a structured JSON line with
-`plan_id`, Sage `decision_id`/`version`, `device_id`, token presence,
-result and UTC timestamp.
+For standard capabilities the token is bound to
+`{device_id, capability, canonical_hash}` over normalized SI parameters;
+mutated arguments cannot consume it. `locomotion.stop` needs no
+interactive token (Sage best-effort, permit-on-unavailable), and
+`emergency_stop` is reachable only via the deterministic emergency
+route. Each invocation (including reads and denials) is appended as a
+structured `audit_version: 2` JSON line with `plan_id`/`run_id`,
+`tool`, `capability`, `canonical_hash`, `risk`, `catalog_version`, Sage
+`decision_id`/`version`, token presence, redacted `wire` reference,
+result and UTC timestamp. See
+[capability-adapters.md](capability-adapters.md) for the full field and
+policy reference.
 
 ## Verification
 

@@ -2,7 +2,30 @@
 
 # Proposal: Standard Robot Capabilities and Declarative Adapters
 
-Status: **Proposal — pending NereidPilot review; not yet implemented.**
+Status: **Reviewed by NereidPilot coding agent; Option B selected;
+Agent-local implementation landed on `oss-clean` working tree
+2026-12-27 (not yet committed at time of writing). The amended Pilot
+contract files and shared vectors are now published in the sibling
+`NereidPilot/contracts/` checkout and are consumed read-only by
+`tests/test_contract_parity.py`.**
+
+> **Review update (2026-12-27, Asia/Shanghai).** The contract owner
+> rejected the §5 option of overloading `invoke_device.function`. The
+> selected resolution is **Option B: add a permanent fifth meta-tool
+> `query_device`** for read capabilities; `invoke_device` remains
+> permanently write-only. The implementation follows that decision:
+> schema v1 keeps the four tools; schema v2 adds `query_device`; Plans
+> pin `capability_catalog: "robot-capabilities/v1"`. The canonical
+> angular-rate parameter is named **`wz_radps`** (the earlier
+> rotations-per-second-style draft name is forbidden) with
+> range `[-pi, pi]`. `emergency_stop` is a catalogued safety capability
+> but is callable **only** through the deterministic
+> `POST /api/v3/agent/emergency-stop` route; both meta-tools reject it.
+> The as-built reference is
+> [`capability-adapters.md`](capability-adapters.md); remaining contract
+> asks are tracked in
+> [`integration-requests.md`](integration-requests.md).
+
 Date: 2026-12-26 (Asia/Shanghai).
 Owner proposal: NereidAgent. Contract owner after acceptance:
 **NereidPilot** (`NereidPilot/contracts/capabilities/`).
@@ -48,7 +71,7 @@ by a device's adapter are callable on that device.
 
 | Capability | Canonical parameters (SI) | Notes |
 |---|---|---|
-| `locomotion.velocity` | `vx_mps: number [-2, 2]` required; `vy_mps: number = 0`; `wz_rps: number [-3.1416, 3.1416]` required | `vy` is rejected by adapters for differential-drive devices that cannot express lateral motion (adapter narrows the range/enum). |
+| `locomotion.velocity` | `vx_mps: number [-2, 2]` required; `vy_mps: number = 0`; `wz_radps: number [-3.1416, 3.1416]` required | `vy` is rejected by adapters for differential-drive devices that cannot express lateral motion (adapter narrows the range/enum). |
 | `locomotion.stop` | none | Soft stop (zero velocity or vendor stop command). **Not** the deterministic emergency stop. |
 | `posture.set` | `posture: enum [stand, lie, sit]` | Only present when the robot supports it; adapters omit it otherwise. |
 | `navigation.goal` | `x_m: number`; `y_m: number`; `theta_rad: number = 0`; `frame: enum [map, odom] = map` | **One synchronous call that only submits the goal.** Returns `goal_id`. No built-in polling/state machine (see §7). |
@@ -93,14 +116,14 @@ capabilities:
     params:
       vx_mps: {type: number, required: true, min: -2.0, max: 2.0, unit: "m/s"}
       vy_mps: {type: number, required: false, default: 0.0, unit: "m/s"}
-      wz_rps: {type: number, required: true, min: -3.1416, max: 3.1416, unit: "rad/s"}
+      wz_radps: {type: number, required: true, min: -3.1416, max: 3.1416, unit: "rad/s"}
     call:
       function: "cmd_vel"          # EdgeX core-command name
       method: PUT
       payload:                     # declarative template only
         linear_x: "${vx_mps}"
         linear_y: "${vy_mps}"
-        angular_z: "${wz_rps}"
+        angular_z: "${wz_radps}"
 
   status.battery:
     risk: read
@@ -214,7 +237,7 @@ Two fake core-command HTTPServers represent two brands (e.g. quadruped A
 and wheeled base B), each with its own adapter YAML. Tests prove:
 
 1. The same canonical Plan (`locomotion.velocity`, `vx_mps=0.5`,
-   `wz_rps=0`) renders different wire payloads per brand (field names
+   `wz_radps=0`) renders different wire payloads per brand (field names
    and `m/s → mm/s` scaling).
 2. Parameter range/enum violations are rejected before any HTTP call.
 3. Write tokens are bound to the canonical hash and rejected when
@@ -250,6 +273,27 @@ integration phase.
 
 ## 11. Implementation status
 
-Not implemented. The agreed design tree (13 reviewed decisions) is
-recorded in this document. Implementation in NereidAgent starts only
-after NereidPilot review comments are resolved.
+Implemented as an Agent-local experimental slice after the Option B
+review decision; see [`capability-adapters.md`](capability-adapters.md)
+for the as-built design and test procedure. Deviations from the original
+proposal text, all driven by the Pilot review task:
+
+1. Reads use the new permanent `query_device` meta-tool instead of
+   overloading `invoke_device.function` (§5 superseded).
+2. The angular-rate parameter uses the canonical `wz_radps` name; the
+   rotations-per-second-style draft name was dropped.
+3. Audit events carry `audit_version: 2` and the §6 extension fields.
+4. The Sage client targets
+   `POST /api/v1/sage/decisions/{decision_id}/evaluate` with
+   `{input, dry_run, trace}` and defensive `output.result` parsing, not
+   the earlier flat `{plan_id, device_id, function, args}` body.
+5. `locomotion.stop` is a token-free protective write with
+   Sage permit-on-unavailable (explicit deny still blocks).
+
+The Pilot-owned normative files (`contracts/capabilities/*`, the amended
+`meta-tools.json` / Plan schema / audit schema / canonical vectors) are
+now published in the sibling `NereidPilot` checkout. The Agent keeps an
+in-repo catalogue mirror because the edge image is air-gapped and must
+not read a sibling checkout at runtime; `tests/test_contract_parity.py`
+pins the mirror to the published ids, risk classes, versions and vectors
+and skips only when the sibling checkout is absent.

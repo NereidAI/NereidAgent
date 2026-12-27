@@ -1,0 +1,107 @@
+# Copyright (C) 2026 NereidAI
+# SPDX-License-Identifier: Apache-2.0
+# Fake brand B: a differential-drive wheeled base. Test fixture only.
+# Speeds are expressed in mm/s and mrad/s on the wire (scale transform),
+# and lateral velocity is mechanically unsupported. Capability ids, units
+# and risk classes track NereidPilot robot-capabilities/v1@1.0.0; rendering
+# values are the Agent-local two-brand conformance fixture used with
+# vectors/canonical-hash.json canonical-hash/v1 (case CH-04).
+version: "nereidagent.capabilities/v1"
+
+match:
+  profile: "FakeWheeled-B"
+  labels: ["brand-b", "wheeled"]
+
+capabilities:
+  locomotion.velocity:
+    risk: write
+    params:
+      vx_mps: {type: number, required: true, min: -2.0, max: 2.0, unit: "m/s"}
+      vy_mps: {type: number, required: false, default: 0.0, supported: false, unit: "m/s"}
+      wz_radps: {type: number, required: true, min: -3.141592653589793, max: 3.141592653589793, unit: "rad/s"}
+    call:
+      function: "wheel_cmd"
+      method: PUT
+      payload:
+        linear_mm_s:
+          value: "${vx_mps}"
+          scale: 1000
+        angular_mrad_s:
+          value: "${wz_radps}"
+          scale: 1000
+
+  locomotion.stop:
+    risk: stop
+    call:
+      function: "brake"
+      method: PUT
+      payload: {"brake": 1}
+
+  navigation.goal:
+    risk: write
+    params:
+      x_m: {type: number, required: true, unit: "m"}
+      y_m: {type: number, required: true, unit: "m"}
+      theta_rad: {type: number, required: false, default: 0.0, unit: "rad"}
+      frame: {type: string, required: false, default: "map", enum: ["map", "odom"]}
+    call:
+      function: "wheel_nav_goal"
+      method: PUT
+      payload:
+        target_x_mm:
+          value: "${x_m}"
+          scale: 1000
+        target_y_mm:
+          value: "${y_m}"
+          scale: 1000
+        yaw_rad: "${theta_rad}"
+        frame_id: "${frame}"
+    response:
+      goal_id: "id"
+
+  navigation.cancel:
+    risk: write
+    params:
+      goal_id: {type: string, required: false}
+    call:
+      function: "wheel_nav_cancel"
+      method: PUT
+      payload:
+        id: "${goal_id}"
+
+  status.battery:
+    risk: read
+    call:
+      function: "battery"
+      method: GET
+    response:
+      level_pct: "soc"
+      charging: "charge"
+
+  status.pose:
+    risk: read
+    call:
+      function: "odom"
+      method: GET
+    response:
+      x_m: "x"
+      y_m: "y"
+      theta_rad: "yaw"
+      frame: "frame"
+
+  navigation.status:
+    risk: read
+    call:
+      function: "wheel_nav_state"
+      method: GET
+    response:
+      goal_id: "goal_id"
+      state: "status"
+      progress_pct: "percent"
+
+  emergency_stop:
+    risk: safety
+    call:
+      function: "hard_stop"
+      method: PUT
+      payload: {"emergency": true}
