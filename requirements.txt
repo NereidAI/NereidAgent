@@ -10,3 +10,5 @@ device-connect-agent-tools @ git+https://github.com/arm/device-connect@main#subd
 # Explicit dependency of the declarative capability adapter layer
 # (nereid_agent/capabilities/); previously present only transitively.
 PyYAML>=6.0
+# Transitive dependency of app-functions-sdk-py (factory -> interfaces -> pyformance)
+pyformance
