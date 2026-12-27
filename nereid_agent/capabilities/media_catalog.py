@@ -11,17 +11,21 @@ device-neutral capabilities at Mission validation time:
 * ``media.record_clip``    (class ``media``)
 * ``artifact.collect_logs`` (class ``maintenance``)
 
-Recognition is not execution: the corresponding media/artifact executors,
-filesystem spool and chunk/upload pipeline land in the later artifact slice,
-so the runner still returns ``capability_executor_deferred`` for these IDs.
+Execution is owned by :mod:`nereid_agent.media` through an explicitly
+registered media producer adapter and :class:`nereid_agent.outbox.ArtifactStore`;
+a device/capability without a registered producer fails closed.
 The cross-repository parity test in ``tests/test_mission_validation.py``
 compares this mirror against the Pilot JSON when the sibling checkout exists.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
 
-from .catalog import ParamSpec
+from .catalog import MISSING, ParamSpec
+from .canonical import CanonicalError
 
 #: Catalog coordinate identifiers kept identical to the Pilot contract.
 MEDIA_CATALOG_ID = "media-capabilities/v1"
@@ -98,3 +102,106 @@ MEDIA_CAPABILITIES: dict[str, MediaCapabilitySpec] = {
 MEDIA_RISK_BY_ID: dict[str, str] = {
     capability_id: spec.risk for capability_id, spec in MEDIA_CAPABILITIES.items()
 }
+
+
+def _check_media_type(spec: ParamSpec, value: Any) -> Any:
+    if spec.type == "number":
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise CanonicalError(
+                "invalid_type", f"param {spec.name!r} must be a number"
+            )
+        value = float(value)
+        if not math.isfinite(value):
+            raise CanonicalError("non_finite", f"param {spec.name!r} must be finite")
+    elif spec.type == "integer":
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise CanonicalError(
+                "invalid_type", f"param {spec.name!r} must be an integer"
+            )
+    elif spec.type == "string":
+        if not isinstance(value, str):
+            raise CanonicalError(
+                "invalid_type", f"param {spec.name!r} must be a string"
+            )
+    elif spec.type == "boolean":
+        if not isinstance(value, bool):
+            raise CanonicalError(
+                "invalid_type", f"param {spec.name!r} must be a boolean"
+            )
+    elif spec.type == "array":
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise CanonicalError(
+                "invalid_type", f"param {spec.name!r} must be an array of strings"
+            )
+        value = list(value)
+    else:
+        raise CanonicalError(
+            "unsupported_type", f"param {spec.name!r} has unsupported type {spec.type!r}"
+        )
+    if spec.name == "since" and isinstance(value, str) and value:
+        text = value[:-1] + "+00:00" if value.endswith("Z") else value
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError as exc:
+            raise CanonicalError(
+                "invalid_format", "param 'since' must be an ISO-8601 date-time"
+            ) from exc
+        if parsed.tzinfo is None:
+            raise CanonicalError(
+                "invalid_format", "param 'since' must include a timezone offset"
+            )
+    return value
+
+
+def normalize_media_params(capability: str, params: dict[str, Any] | None) -> dict[str, Any]:
+    """Validate media/maintenance params against the Agent catalog mirror.
+
+    Applies catalog defaults, rejects unknown parameters and non-finite or
+    out-of-range values, and mirrors the robot capability normalization
+    boundary. Empty optional strings are preserved because ``artifact_alias``
+    and ``sensor_id`` have caller-defined semantics.
+    """
+    spec = MEDIA_CAPABILITIES.get(capability)
+    if spec is None:
+        raise CanonicalError("unknown_capability", f"unknown media capability {capability!r}")
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        raise CanonicalError("invalid_params", "args must be an object")
+    by_name = {p.name: p for p in spec.params}
+    for key in params:
+        if key not in by_name:
+            raise CanonicalError(
+                "unknown_parameter",
+                f"unknown parameter {key!r} for {capability!r}",
+            )
+    normalized: dict[str, Any] = {}
+    for pspec in spec.params:
+        if pspec.name in params:
+            value = _check_media_type(pspec, params[pspec.name])
+        elif pspec.default is not MISSING:
+            value = pspec.default
+        elif pspec.required:
+            raise CanonicalError(
+                "missing_parameter",
+                f"missing required parameter {pspec.name!r} for {capability!r}",
+            )
+        else:
+            continue
+        if pspec.enum is not None and value not in pspec.enum:
+            raise CanonicalError(
+                "invalid_enum",
+                f"param {pspec.name!r}={value!r} not in {list(pspec.enum)}",
+            )
+        if pspec.min is not None and value < pspec.min:
+            raise CanonicalError(
+                "out_of_range",
+                f"param {pspec.name!r}={value!r} < min {pspec.min}",
+            )
+        if pspec.max is not None and value > pspec.max:
+            raise CanonicalError(
+                "out_of_range",
+                f"param {pspec.name!r}={value!r} > max {pspec.max}",
+            )
+        normalized[pspec.name] = value
+    return normalized

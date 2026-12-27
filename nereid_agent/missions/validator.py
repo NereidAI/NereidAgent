@@ -19,10 +19,10 @@ Catalog binding uses two published mirrors:
   :data:`nereid_agent.capabilities.media_catalog.MEDIA_CAPABILITIES`.
 
 A media/maintenance step is accepted only when its capability is in the
-media catalog AND its risk matches the published class; any unknown
-media/maintenance id is rejected fail-closed. Recognized media capabilities
-still have no in-Agent executor in this slice, so the runner records
-``capability_executor_deferred`` until the artifact slice lands.
+media catalog, its risk matches the published class, and its parameters pass
+the media catalog validation; any unknown media/maintenance id or invalid
+parameter is rejected fail-closed. Execution requires a registered media
+producer adapter at runtime and otherwise fails closed.
 ``strict_catalog=True`` restricts binding to the robot catalog only (used by
 owner review/standalone checks).
 """
@@ -33,11 +33,12 @@ import hashlib
 from datetime import datetime
 from typing import Any
 
-from ..capabilities.canonical import canonical_json
+from ..capabilities.canonical import CanonicalError, canonical_json
 from ..capabilities.catalog import CAPABILITIES
 from ..capabilities.media_catalog import (
     MEDIA_CAPABILITIES,
     MEDIA_CATALOG_COORDINATE,
+    normalize_media_params,
 )
 from .errors import MissionValidationError
 
@@ -185,8 +186,13 @@ def _validate_step(step: Any, index: int, strict_catalog: bool) -> dict[str, Any
                 f"class {media_spec.risk!r} for {capability!r} "
                 f"({MEDIA_CATALOG_COORDINATE})"
             )
-        # Recognized at validation; execution stays deferred to the artifact
-        # slice (ProviderStepExecutor.raise_if_deferred).
+        try:
+            normalize_media_params(capability, params)
+        except CanonicalError as exc:
+            raise MissionValidationError(
+                f"{where} ({step_id}): invalid params for {capability!r}: {exc}",
+                code="invalid_media_params",
+            ) from exc
         catalog_bound = True
     else:
         if strict_catalog:

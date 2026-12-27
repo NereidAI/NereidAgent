@@ -13,7 +13,8 @@ metadata and dispatches:
   ``{"plan": {...}}`` compatibility wrapper that emits the
   ``legacy_plan_wrapper`` audit marker;
 * ``agent.event`` / ``artifact.upload`` - authenticated and scope-checked but
-  explicitly deferred to the outbox/artifact slices (HTTP 501).
+  kept at HTTP 501 until the Link/Edge ingestion contracts land; the Agent's
+  outgoing outbox/artifact spool is a separate direction.
 
 The EdgeX/FastAPI layer in ``main.py`` is a thin transport adapter around
 :meth:`DeliveryHandler.handle`.
@@ -226,12 +227,12 @@ class DeliveryHandler:
         elif operation == "agent.plan":
             response = self._handle_plan(envelope, payload_hash, principal)
         else:
-            # agent.event durable outbox and artifact spool/upload are
-            # explicitly deferred to later slices; auth/scope are already
-            # validated above.
+            # Inbound agent.event / artifact.upload processing stays 501 until
+            # the Link/Edge ingestion and chunk-upload contracts exist;
+            # auth/scope are already validated above.
             raise MissionError(
-                f"operation {operation!r} is authenticated but its durable "
-                "processing is deferred to a later slice",
+                f"operation {operation!r} is authenticated but durable inbound "
+                "processing is deferred until the Link/Edge contract lands",
                 code=f"{operation.replace('.', '_')}_deferred",
                 http_status=501,
             )

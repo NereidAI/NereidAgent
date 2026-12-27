@@ -33,6 +33,7 @@ class MissionService:
         runner: MissionRunner | None = None,
         executor: StepExecutor | None = None,
         provider: Any = None,
+        media_executor: Any = None,
         sleeper: Callable[[float], None] | None = None,
         run_immediately: bool = True,
         control: MissionControl | None = None,
@@ -48,6 +49,7 @@ class MissionService:
             store,
             executor=executor,
             provider=provider,
+            media_executor=media_executor,
             sleeper=sleeper,
             control=self.control,
         )
@@ -61,6 +63,7 @@ class MissionService:
         *,
         provider: Any = None,
         executor: StepExecutor | None = None,
+        media_executor: Any = None,
         sleeper: Callable[[float], None] | None = None,
         run_immediately: bool = True,
     ) -> "MissionService":
@@ -68,6 +71,7 @@ class MissionService:
             MissionStore.open(db_path),
             provider=provider,
             executor=executor,
+            media_executor=media_executor,
             sleeper=sleeper,
             run_immediately=run_immediately,
         )

@@ -18,17 +18,24 @@ import re
 import tempfile
 import threading
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, Protocol
+from typing import Any, BinaryIO, Callable, Mapping, Protocol
 
-from .events import EventOutboxStore, canonical_event_json
+from .events import EventOutboxStore
 
 ARTIFACT_VERSION = "nereid.artifact/v1"
 ARTIFACT_KINDS = frozenset({"image", "video", "audio", "log", "rosbag", "report", "other"})
 RETENTION_CLASSES = frozenset({"standard", "evidence", "ephemeral"})
 _ARTIFACT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _COPY_CHUNK = 1024 * 1024
+_URL_QUERY_RE = re.compile(r"(https?://[^\s\"'<>?]+)\?[^\s\"'<>]*")
+_BEARER_RE = re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+")
+_SECRET_QUERY_RE = re.compile(
+    r"(?i)(?:token|access_token|sig|signature|secret|password|credential|api_key|expires)="
+)
+_DEFAULT_RETENTION_S = {"standard": 7 * 86400.0, "evidence": 90 * 86400.0, "ephemeral": 1 * 86400.0}
 
 
 class ArtifactConflict(ValueError):
@@ -47,6 +54,88 @@ class ArtifactUploader(Protocol):
     """Injectable upload boundary; implement with a Link/Edge chunk client later."""
 
     def upload(self, manifest: dict[str, Any], file_obj: BinaryIO) -> dict[str, Any] | None: ...
+
+
+def sanitize_error_text(error: BaseException | str) -> str:
+    """Redact URL query secrets and bearer tokens from persisted error text."""
+    text = str(error)
+    text = _URL_QUERY_RE.sub(r"\1", text)
+    text = _BEARER_RE.sub(r"\1[redacted]", text)
+    return text
+
+
+def _parse_iso_timestamp(value: str) -> datetime:
+    text = value[:-1] + "+00:00" if value.endswith("Z") else value
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def artifact_ref_from_manifest(
+    manifest: dict[str, Any], *, storage_status: str | None = None
+) -> dict[str, Any]:
+    """Safe metadata reference placed in events/results (never inline bytes)."""
+    storage = manifest.get("storage") or {}
+    return {
+        "artifact_id": manifest["artifact_id"],
+        "kind": manifest["kind"],
+        "content_type": manifest["content_type"],
+        "size_bytes": int(manifest["size_bytes"]),
+        "sha256": manifest["sha256"],
+        "storage_provider": str(storage.get("provider") or ""),
+        "storage_key": str(storage.get("key") or ""),
+        "storage_status": str(storage_status or storage.get("status") or "pending"),
+    }
+
+
+@dataclass(frozen=True)
+class ArtifactRetentionPolicy:
+    """Configurable local-spool retention for uploaded artifacts.
+
+    Unuploaded artifacts (``pending``, ``failed``, ``uploading``) are never
+    selected by the cleaner regardless of age. ``local-spool`` is treated as
+    the authoritative object store by default, so its bytes are retained
+    unless an operator explicitly enables local-provider cleanup.
+    """
+
+    standard_seconds: float = _DEFAULT_RETENTION_S["standard"]
+    evidence_seconds: float = _DEFAULT_RETENTION_S["evidence"]
+    ephemeral_seconds: float = _DEFAULT_RETENTION_S["ephemeral"]
+    cleanup_local_spool_provider: bool = False
+
+    def seconds_for(self, retention_class: str) -> float:
+        mapping = {
+            "standard": self.standard_seconds,
+            "evidence": self.evidence_seconds,
+            "ephemeral": self.ephemeral_seconds,
+        }
+        return float(mapping.get(retention_class, self.standard_seconds))
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "ArtifactRetentionPolicy":
+        source = os.environ if env is None else env
+
+        def days(name: str, default_days: float) -> float:
+            raw = source.get(name)
+            if raw in (None, ""):
+                return default_days * 86400.0
+            try:
+                return max(0.0, float(raw)) * 86400.0
+            except ValueError:
+                return default_days * 86400.0
+
+        cleanup_local = str(source.get("NEREIDAGENT_ARTIFACT_CLEANUP_LOCAL_SPOOL", "")).strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        return cls(
+            standard_seconds=days("NEREIDAGENT_ARTIFACT_RETENTION_DAYS", 7),
+            evidence_seconds=days("NEREIDAGENT_ARTIFACT_EVIDENCE_RETENTION_DAYS", 90),
+            ephemeral_seconds=days("NEREIDAGENT_ARTIFACT_EPHEMERAL_RETENTION_DAYS", 1),
+            cleanup_local_spool_provider=cleanup_local,
+        )
 
 
 class ArtifactSpool:
@@ -171,6 +260,8 @@ class ArtifactStore:
         outbox: EventOutboxStore | None = None,
         auditor: Any = None,
         lease_duration_s: float = 300.0,
+        upload_backoff_base_s: float = 1.0,
+        upload_backoff_max_s: float = 300.0,
     ) -> None:
         self.conn = conn
         self.spool = ArtifactSpool(spool_root)
@@ -183,6 +274,8 @@ class ArtifactStore:
         #: artifact id/hash/kind/size/storage reference, never byte content.
         self.auditor = auditor
         self.lease_duration_s = lease_duration_s
+        self.upload_backoff_base_s = upload_backoff_base_s
+        self.upload_backoff_max_s = upload_backoff_max_s
 
     def _ts(self) -> str:
         return self._clock().isoformat()
@@ -226,6 +319,7 @@ class ArtifactStore:
         job_id: str = "",
         step_id: str = "",
         retention_class: str = "standard",
+        audit_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         if kind not in ARTIFACT_KINDS:
             raise ArtifactConflict(f"invalid artifact kind {kind!r}")
@@ -337,73 +431,54 @@ class ArtifactStore:
                     now,
                 ),
             )
-            event = {
-                "event_type": "artifact.available",
-                "occurred_at": now,
-                "source": {
-                    "product": "nereidagent",
-                    "device_id": device_id,
-                    "edge_id": edge_id,
-                },
-                "tenant_id": tenant_id,
-                "correlation": {
-                    **dict(correlation or {}),
-                    **{
-                        k: v
-                        for k, v in (
-                            ("mission_id", mission_id),
-                            ("job_id", job_id),
-                            ("step_id", step_id),
-                        )
-                        if v
-                    },
-                },
-                "mission_id": mission_id,
-                "state": "pending",
-                "step_id": step_id,
-                "artifact_refs": [
-                    {
-                        "artifact_id": artifact_id,
-                        "kind": kind,
-                        "content_type": content_type,
-                        "size_bytes": size,
-                        "sha256": sha256,
-                        "storage_provider": "local-spool",
-                        "storage_key": storage_key,
-                        "storage_status": "pending",
-                    }
-                ],
-            }
-            self.outbox.append_event(
-                event,
-                commit=False,
-                default_source={
-                    "product": "nereidagent",
-                    "device_id": device_id,
-                    "edge_id": edge_id,
-                },
-                default_tenant_id=tenant_id,
-            )
+            # Artifact bytes/manifest are durable before upload. The contract
+            # ``artifact.available`` event is emitted only after an uploader
+            # verifies the SHA-256/size receipt (or ``artifact.upload_failed``
+            # on failure), never at local spool time.
             self.conn.commit()
 
-        self._audit_artifact_stored(manifest)
+        self._audit_artifact_stored(manifest, audit_context=audit_context)
         return manifest
 
-    def _audit_artifact_stored(self, manifest: dict[str, Any]) -> None:
+    def _audit_artifact_stored(
+        self, manifest: dict[str, Any], *, audit_context: dict[str, Any] | None = None
+    ) -> None:
         if self.auditor is None or not hasattr(self.auditor, "audit_event"):
             return
+        ctx = dict(audit_context or {})
+        correlation = dict(manifest.get("correlation") or {})
+
+        def pick(key: str) -> str:
+            value = ctx.get(key)
+            if value in (None, ""):
+                value = correlation.get(key)
+            if value in (None, ""):
+                value = manifest.get(key)
+            return str(value or "")
+
         is_log_like = manifest.get("kind") in {"log", "rosbag"}
+        mission_id = manifest.get("mission_id") or pick("mission_id")
         self.auditor.audit_event(
             tenant_id=manifest["tenant_id"],
-            job_id=manifest.get("job_id", ""),
-            mission_id=manifest.get("mission_id", ""),
-            step_id=manifest.get("step_id", ""),
+            session_id=pick("session_id"),
+            run_id=pick("run_id"),
+            work_request_id=pick("work_request_id"),
+            work_set_id=pick("work_set_id"),
+            job_id=manifest.get("job_id") or pick("job_id"),
+            mission_id=mission_id,
+            plan_id=pick("plan_id"),
+            step_id=manifest.get("step_id") or pick("step_id"),
             device_id=manifest["device_id"],
-            tool="artifact.spool",
-            capability=f"artifact.{manifest['kind']}",
-            risk="maintenance" if is_log_like else "media",
-            mission_version="mission/v1" if manifest.get("mission_id") else "",
-            result="artifact_stored",
+            tool=str(ctx.get("tool") or "artifact.spool"),
+            capability=str(ctx.get("capability") or f"artifact.{manifest['kind']}"),
+            canonical_hash=str(ctx.get("canonical_hash") or ""),
+            risk=str(ctx.get("risk") or ("maintenance" if is_log_like else "media")),
+            catalog_version=str(ctx.get("catalog_version") or ""),
+            mission_version="mission/v1" if mission_id else "",
+            decision_id=str(ctx.get("decision_id") or ""),
+            decision_version=ctx.get("decision_version", 0) or 0,
+            grant_id=str(ctx.get("grant_id") or ""),
+            result=str(ctx.get("result") or "artifact_stored"),
             artifact_refs=[
                 {
                     "artifact_id": manifest["artifact_id"],
@@ -505,10 +580,13 @@ class ArtifactStore:
         self, row: dict[str, Any], error: BaseException, attempt: int
     ) -> None:
         now_dt = self._clock()
-        backoff_s = min(300.0, float(2 ** max(0, attempt - 1)))
+        backoff_s = min(
+            float(self.upload_backoff_max_s),
+            float(self.upload_backoff_base_s) * float(2 ** max(0, attempt - 1)),
+        )
         next_at = (now_dt + timedelta(seconds=backoff_s)).isoformat()
         now = now_dt.isoformat()
-        message = str(error)
+        message = sanitize_error_text(error)
         self.conn.execute(
             """
             UPDATE artifacts
@@ -519,6 +597,16 @@ class ArtifactStore:
             (message, next_at, now, row["artifact_id"]),
         )
         manifest = self._row_to_manifest(row)
+        event_ref = {
+            "artifact_id": row["artifact_id"],
+            "kind": row["kind"],
+            "content_type": row["content_type"],
+            "sha256": row["sha256"],
+            "size_bytes": row["size_bytes"],
+            "storage_provider": row["storage_provider"],
+            "storage_key": row["storage_key"],
+            "storage_status": "failed",
+        }
         self.outbox.append_event(
             {
                 "event_type": "artifact.upload_failed",
@@ -533,20 +621,32 @@ class ArtifactStore:
                 "mission_id": row["mission_id"],
                 "step_id": row["step_id"],
                 "state": "failed",
-                "error": {"code": getattr(error, "code", "artifact_upload_failed"), "message": message},
-                "artifact_refs": [
-                    {
-                        "artifact_id": row["artifact_id"],
-                        "kind": row["kind"],
-                        "sha256": row["sha256"],
-                        "size_bytes": row["size_bytes"],
-                        "storage_status": "failed",
-                    }
-                ],
+                "error": {
+                    "code": getattr(error, "code", "artifact_upload_failed"),
+                    "message": message,
+                },
+                "artifact_refs": [event_ref],
             },
             commit=False,
+            default_source={
+                "product": "nereidagent",
+                "device_id": row["device_id"],
+                "edge_id": row["edge_id"],
+            },
+            default_tenant_id=row["tenant_id"],
         )
         self.conn.commit()
+
+    @staticmethod
+    def _validate_storage_key(value: str) -> str:
+        key = str(value)
+        if not key:
+            raise ArtifactUploadError("uploader storage_key must be non-empty")
+        if "?" in key or "#" in key or _SECRET_QUERY_RE.search(key):
+            raise ArtifactUploadError(
+                "uploader storage_key must be a stable key, not a signed URL or secret-bearing reference"
+            )
+        return key
 
     def dispatch_pending_artifacts(
         self, uploader: ArtifactUploader | Any, *, limit: int = 100
@@ -600,12 +700,13 @@ class ArtifactStore:
             try:
                 with self.open_bytes(artifact_id) as file_obj:
                     receipt = uploader.upload(manifest, file_obj)
-                receipt = receipt or {}
                 if not isinstance(receipt, dict):
-                    raise ArtifactUploadError("uploader receipt must be an object")
-                if receipt.get("sha256") and receipt["sha256"] != row["sha256"]:
+                    raise ArtifactUploadError(
+                        "uploader receipt must be an object with verified sha256/size_bytes"
+                    )
+                if receipt.get("sha256") != row["sha256"]:
                     raise ArtifactUploadError("uploader receipt sha256 does not match local hash")
-                if receipt.get("size_bytes") is not None and int(receipt["size_bytes"]) != row["size_bytes"]:
+                if receipt.get("size_bytes") is None or int(receipt["size_bytes"]) != row["size_bytes"]:
                     raise ArtifactUploadError("uploader receipt size_bytes does not match local size")
 
                 upload_id = str(receipt.get("upload_id") or row["upload_id"] or "")
@@ -614,7 +715,9 @@ class ArtifactStore:
                 if received is None:
                     received = json.loads(row["received_chunks_json"])
                 provider = str(receipt.get("storage_provider") or row["storage_provider"])
-                storage_key = str(receipt.get("storage_key") or row["storage_key"])
+                storage_key = self._validate_storage_key(
+                    str(receipt.get("storage_key") or row["storage_key"])
+                )
                 now = self._ts()
                 with self.lock:
                     self.conn.execute(
@@ -651,13 +754,39 @@ class ArtifactStore:
                         "UPDATE artifacts SET manifest_json=? WHERE artifact_id=?",
                         (json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")), artifact_id),
                     )
+                    correlation = dict(manifest.get("correlation") or {})
+                    event = {
+                        "event_type": "artifact.available",
+                        "occurred_at": now,
+                        "source": {
+                            "product": "nereidagent",
+                            "device_id": row["device_id"],
+                            "edge_id": row["edge_id"],
+                        },
+                        "tenant_id": row["tenant_id"],
+                        "correlation": correlation,
+                        "mission_id": row["mission_id"],
+                        "step_id": row["step_id"],
+                        "state": "available",
+                        "artifact_refs": [artifact_ref_from_manifest(manifest)],
+                    }
+                    self.outbox.append_event(
+                        event,
+                        commit=False,
+                        default_source={
+                            "product": "nereidagent",
+                            "device_id": row["device_id"],
+                            "edge_id": row["edge_id"],
+                        },
+                        default_tenant_id=row["tenant_id"],
+                    )
                     self.conn.commit()
                 succeeded.append(artifact_id)
             except Exception as exc:  # noqa: BLE001 - retry state must persist
                 with self.lock:
                     fresh = self.get_row(artifact_id) or row
                     self._record_upload_failure(fresh, exc, int(fresh["attempts"]))
-                failed.append({"artifact_id": artifact_id, "error": str(exc)})
+                failed.append({"artifact_id": artifact_id, "error": sanitize_error_text(exc)})
 
         return {
             "claimed": len(claimed),
@@ -666,3 +795,63 @@ class ArtifactStore:
             "succeeded_count": len(succeeded),
             "failed_count": len(failed),
         }
+
+    def cleanup_uploaded_spool(
+        self,
+        policy: ArtifactRetentionPolicy | None = None,
+        *,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        """Delete local spool copies of uploaded artifacts according to policy.
+
+        Never selects unuploaded rows; requires ``storage_status='available'``,
+        a durable ``acked_at`` timestamp, and an elapsed retention window for the
+        manifest's retention class. The DB manifest and remote storage reference
+        remain intact so audit/event references stay resolvable.
+        """
+        active_policy = policy or ArtifactRetentionPolicy.from_env()
+        removed: list[str] = []
+        errors: list[dict[str, str]] = []
+        with self.lock:
+            now_dt = self._clock()
+            rows = self.conn.execute(
+                "SELECT * FROM artifacts WHERE storage_status='available' "
+                "AND acked_at IS NOT NULL AND acked_at != '' ORDER BY acked_at"
+            ).fetchall()
+            for raw_row in rows:
+                if len(removed) >= int(limit):
+                    break
+                row = dict(raw_row)
+                if (
+                    row["storage_provider"] == "local-spool"
+                    and not active_policy.cleanup_local_spool_provider
+                ):
+                    continue
+                try:
+                    manifest = self._row_to_manifest(row)
+                    acked_at = _parse_iso_timestamp(str(row["acked_at"]))
+                    retain_s = active_policy.seconds_for(
+                        str(manifest.get("retention_class") or "standard")
+                    )
+                    if (now_dt - acked_at).total_seconds() < retain_s:
+                        continue
+                    path = self.spool.resolve(row["local_path"])
+                    if path.exists():
+                        path.unlink()
+                        directory = path.parent
+                        if directory.exists() and not any(directory.iterdir()):
+                            directory.rmdir()
+                    removed.append(row["artifact_id"])
+                except Exception as exc:  # noqa: BLE001 - cleanup continues per row
+                    errors.append(
+                        {"artifact_id": row["artifact_id"], "error": sanitize_error_text(exc)}
+                    )
+        return {
+            "removed": removed,
+            "removed_count": len(removed),
+            "errors": errors,
+            "checked": len(rows),
+        }
+
+    #: Explicit alias for operators/tests describing the retention hook.
+    apply_retention_policy = cleanup_uploaded_spool

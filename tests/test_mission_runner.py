@@ -416,10 +416,11 @@ def test_cancel_interrupts_retry_backoff_via_event(tmp_path):
     assert len(attempts) == 1
 
 
-def test_media_catalog_step_validates_but_execution_deferred(tmp_path):
-    """Known media capability passes validation; executor is deferred."""
+def test_media_catalog_step_fails_closed_without_media_adapter(tmp_path):
+    """Known media capability passes validation; execution fails closed."""
     provider = FakeProviderForCancel()
-    # executor=None with a provider builds the real ProviderStepExecutor.
+    # executor=None with a provider builds the real ProviderStepExecutor and an
+    # empty media producer registry (fail closed, no fabricated capture).
     service, store = _service(tmp_path, provider=provider)
     mission = make_mission(
         steps=[
@@ -437,8 +438,8 @@ def test_media_catalog_step_validates_but_execution_deferred(tmp_path):
     attempts = store.list_attempts("mission-test-001", "shot")
     assert len(attempts) == 1
     assert attempts[0]["state"] == "failed"
-    assert attempts[0]["error_code"] == "capability_executor_deferred"
-    # Deferred before any provider/device call.
+    assert attempts[0]["error_code"] == "media_adapter_unavailable"
+    # Fail closed before any provider/device call.
     assert provider.calls == []
 
 

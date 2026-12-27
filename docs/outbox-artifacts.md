@@ -4,8 +4,10 @@ This document describes the Agent-local durable half of contract §§8–10
 (`agent-event/v1`, `artifact/v1`, `audit-event-v2`) and prompt sections 4.8–4.9.
 It is an **outgoing** persistence/replay boundary: the Agent stores events,
 audit records, artifact manifests and bytes before an injected transport/uploader
-forwards them. It does not add northbound HTTP pull routes, a background
-scheduler, or a real NereidLink/Edge network client.
+forwards them. It adds an explicitly started, stoppable local dispatcher seam,
+media/maintenance artifact executors and a spool retention cleaner, but no
+northbound HTTP pull routes or real NereidLink/Edge network client; `main.py`
+never auto-starts the background dispatcher.
 
 ## 1. Migration 002
 
@@ -74,7 +76,9 @@ the existing row without adding another sequence. Claims are leases: a crashed
 dispatcher can leave a row `leased`, so after `lease_duration_s` (default 300
 seconds) a new process may reclaim it. The fake transport tests prove failed
 attempts and stale leases can be replayed after reopening the database and
-acked events are never sent twice.
+acked events are never sent twice. `OutboxDispatcher` passes an exponential
+failure-backoff callback (default base 1 s, capped 300 s, configurable) to the
+existing `EventOutboxStore.replay_pending` seam.
 
 ### No bytes in events
 
@@ -204,20 +208,67 @@ runs.
 - `storage: {provider: "local-spool", key, status: "pending"}`;
 - `upload: {upload_id: "", chunk_size: 0, received_chunks: []}`.
 
-After bytes are durable and hashed, the artifact row and one
-`artifact.available` outbox event commit together. The event contains metadata
-and hash refs only. Storing an artifact also writes an audit-v2 record through
-the optional auditor connected in production; its `artifact_refs` contain id,
-kind, content type, size, hash and storage reference, never bytes or signed URL
-secrets.
+Spooling and uploading are separate durable states. After bytes are durable
+and hashed, the artifact row commits with `storage.status: pending`; no
+`artifact.available` event is emitted yet. After an uploader returns a receipt
+whose `sha256` and `size_bytes` match the local manifest, the row transitions
+to `available` and one `artifact.available` outbox event commits in the same
+transaction. A failed upload records attempts/backoff/sanitized error and
+commits one `artifact.upload_failed` event in the failure transaction. Both
+events contain metadata and hash refs only, never bytes. Storing an artifact
+also writes an audit-v2 record through the optional auditor connected in
+production; its `artifact_refs` contain id, kind, content type, size, hash and
+storage reference, never bytes or signed URL secrets. Audit correlation fields
+come from the Mission/step context when provided by the media executor.
 
 ### Idempotency and conflict
 
 - Same explicit `artifact_id` + same SHA-256/size returns the existing manifest.
 - Same `artifact_id` with different bytes raises `ArtifactConflict`.
 - Same `idempotency_key` reused for another artifact raises `ArtifactConflict`.
-- The bytes and manifest remain on disk/DB after failed uploads and after ack
-  in this slice; no retention cleaner or local deletion is implemented.
+- Local spool bytes remain until upload completion and receipt hash/size
+  verification. Retention cleanup is a separate explicit policy described
+  below; failed/pending/uploading rows are never selected for cleanup.
+
+### Media/maintenance artifact executors
+
+`nereid_agent.media.MediaExecutor` executes the three catalogued capabilities
+(`media.capture_still`, `media.record_clip`, `artifact.collect_logs`) from
+Mission steps. It validates params against the media catalog mirror, resolves
+an explicitly registered per-device `MediaProducer` adapter (exact device id or
+explicit `*` wildcard), writes produced bytes through `ArtifactStore.store_bytes`,
+and returns real Artifact v1 manifests plus metadata-only `artifact_refs` in the
+step result/event. Mission id, job id, step id, tenant/device/edge and the
+Mission correlation ids are persisted on the manifest/audit record.
+
+- Missing capability/risk mismatch/unknown params/no producer adapter all fail
+  closed (`media_adapter_unavailable` or validation error) before any artifact
+  or provider call.
+- `DeterministicLocalMediaProducer` is a synthetic local test/offline producer:
+  outputs carry an explicit synthetic marker and results include
+  `producer="deterministic-local", synthetic=true`. It is never presented as
+  real camera/video/log hardware evidence. `main.py` enables it only for
+  explicit `NEREIDAGENT_LOCAL_MEDIA_DEVICES` when
+  `NEREIDAGENT_MEDIA_PRODUCER=local-deterministic`; otherwise execution stays
+  fail-closed. Production hardware producers must implement the same
+  `MediaProducer` protocol and be registered for the device.
+
+### Retention cleaner
+
+`ArtifactRetentionPolicy` is configurable per retention class
+(`standard`/`evidence`/`ephemeral`, default 7/90/1 days) and has
+`from_env()` reading `NEREIDAGENT_ARTIFACT_RETENTION_DAYS`,
+`NEREIDAGENT_ARTIFACT_EVIDENCE_RETENTION_DAYS`,
+`NEREIDAGENT_ARTIFACT_EPHEMERAL_RETENTION_DAYS` and the opt-in
+`NEREIDAGENT_ARTIFACT_CLEANUP_LOCAL_SPOOL=false`.
+
+`ArtifactStore.cleanup_uploaded_spool(policy)` (alias
+`apply_retention_policy`) only considers rows with `storage_status='available'`
+and a durable `acked_at` timestamp older than the class window. Pending,
+failed and uploading artifacts are never deleted regardless of age.
+`storage.provider=local-spool` is treated as authoritative object storage and
+retained unless explicitly opted in. Only the local spool copy is removed; the
+DB manifest and remote storage reference remain for events/audit resolution.
 
 ### Resumable upload metadata and retry
 
@@ -233,31 +284,62 @@ Link HTTP chunk protocol.
 1. claims due `pending`/`failed` artifacts and marks them `uploading`;
 2. opens the local hash-addressed file;
 3. calls the injected `ArtifactUploader`;
-4. verifies any returned SHA-256 and size receipt;
-5. marks `available`, stores the provider key/upload metadata and `acked_at`; or
-6. records `attempts`, `last_error`, exponential `next_retry_at` and appends an
-   `artifact.upload_failed` outbox event in the failure transaction. A stale
-   `uploading` claim older than the configurable 300-second lease is also
-   reclaimable after a process crash.
+4. requires a receipt with matching `sha256` and `size_bytes` (fail closed if
+   absent/mismatched), ignores unknown fields such as `signed_url`, and rejects
+   secret-bearing/signed-URL `storage_key` values;
+5. marks `available`, stores the provider key/upload metadata and `acked_at`,
+   and appends the `artifact.available` outbox event in the success transaction;
+6. records `attempts`, sanitized `last_error` (URL query/bearer secrets
+   redacted), exponential `next_retry_at` and appends an `artifact.upload_failed`
+   outbox event in the failure transaction. A stale `uploading` claim older than
+   the configurable 300-second lease is also reclaimable after a process crash.
 
 A failed or crash-leased artifact remains replayable after reopening the
 database/spool. The fake uploader tests show two attempts against one
 idempotent remote object key and no duplicate object.
 
-## 6. Explicit replay/dispatch today
+## 6. Explicit replay/dispatch and stoppable dispatcher seam
 
-No thread or scheduler is started by `main.py`. Production object graph wiring
-makes these available after migration:
+No thread or timer is started by `main.py`. Existing explicit Python APIs stay
+compatible and production object graph wiring makes them available after
+migration:
 
 ```python
 mission_service.store.outbox.replay_pending(transport)
 mission_service.artifact_store  # ArtifactStore wired in App.create_and_run
 mission_service.artifact_store.dispatch_pending_artifacts(uploader)
+mission_service.artifact_store.cleanup_uploaded_spool(
+    ArtifactRetentionPolicy.from_env()
+)
 ```
 
-Operators/tests/callers invoke them explicitly. A later slice may add a controlled
-dispatcher loop or authenticated Edge/Link trigger; this slice only provides the
-durable local seams.
+For controlled local/edge operation, inject a transport and/or uploader into
+`nereid_agent.outbox.OutboxDispatcher` and enable it explicitly:
+
+```python
+dispatcher = OutboxDispatcher(
+    outbox,
+    artifact_store=artifact_store,
+    transport=transport,        # injected Link/Edge event client later
+    uploader=uploader,          # injected Link/Edge chunk client later
+    interval_s=1.0,
+    retention_policy=ArtifactRetentionPolicy.from_env(),
+)
+dispatcher.start()   # explicit enable; idempotent while already running
+dispatcher.run_once()  # deterministic single pass (artifacts then events)
+dispatcher.stop()    # signals Event.wait and joins the single worker thread
+```
+
+`OutboxDispatcher` runs one pass on a single daemon worker: artifact upload and
+success/failure events first, then ordered event replay (so newly emitted
+artifact events are eligible in the same pass), plus optional retention
+cleanup. It supports per-aggregate ordering through the existing outbox,
+exponential event/artifact failure backoff, restart recovery and stale-lease
+reclamation through the existing stores, and uses an interruptible
+`threading.Event.wait` with no timer/thread leak after `stop()`. Tests provide
+the stop hook and assert the worker thread is joined/gone. Real Link/Edge
+transport and uploader clients are still not shipped; do not start a dispatcher
+with a fake/no-op transport in production.
 
 ## 7. Inbound versus outgoing distinction
 
@@ -284,16 +366,25 @@ The follow-up transport must provide:
 2. idempotent event ingest by `event_id` and/or `(aggregate_key, seq)`, with
    per-aggregate ordering and a durable receiver ack;
 3. an artifact streaming/chunk API with upload/session creation, chunk indices,
-   resumable acknowledgement and completion;
+   resumable acknowledgement and completion, including the Link/Edge endpoint and
+   request/response shape that an uploader adapter can call;
 4. server-side SHA-256 and size verification against the manifest;
 5. idempotent object completion by `artifact_id`/`idempotency_key`;
-6. short-lived signed download URLs without storing URL query secrets in
-   events, audit records or manifests;
+6. short-lived signed download URLs returned to authorized consumers without
+   storing URL query secrets in events, audit records or manifests (Agent
+   uploader receipts must stay stable-key/hash metadata only);
 7. mapping of Link terminal acknowledgements back to `event_outbox.acked_at`
-   and `artifacts.storage_status = available`.
+   and `artifacts.storage_status = available`;
+8. inbound authenticated `POST /api/v3/agent/delivery` processing for
+   `agent.event` (`agent.event.write`) and `artifact.upload`
+   (`artifact.write`) — currently these remain authenticated-but-`501` until
+   Link/Edge define the event-ingest and chunk/upload contracts;
+9. final `POST /api/v3/agent/delivery` forward behavior/auth header contract for
+   Edge and media-marker handoff expectations for real artifacts.
 
 Until that API exists, `LocalSpoolUploader` is only a local receipt/test double,
-not a claim that remote Link/Edge upload is complete.
+`DeterministicLocalMediaProducer` is synthetic test/offline output, and neither
+claims remote Link/Edge upload or real hardware evidence is complete.
 
 ## 9. Verification
 
@@ -305,6 +396,8 @@ Focused suites:
 
 ```bash
 /tmp/opencode/nereidagent-venv/bin/python -m pytest -q \
+  tests/test_media_executor.py \
+  tests/test_dispatcher.py \
   tests/test_event_outbox.py \
   tests/test_audit_outbox.py \
   tests/test_artifact_spool.py \

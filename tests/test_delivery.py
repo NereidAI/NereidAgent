@@ -237,6 +237,21 @@ def test_event_operation_authenticated_but_deferred(setup):
     assert setup["store"].find_delivery_by_message("msg-evt-1") is None
 
 
+def test_artifact_upload_operation_authenticated_but_deferred(setup):
+    envelope = make_envelope(
+        operation="artifact.upload",
+        payload_type="nereid.artifact/v1",
+        payload={"artifact_id": "art-inbound-1"},
+        message_id="msg-art-1",
+        idempotency_key="idem-art-1",
+    )
+    with pytest.raises(MissionError) as ei:
+        setup["handler"].handle(envelope)
+    assert ei.value.http_status == 501
+    assert ei.value.code == "artifact_upload_deferred"
+    assert setup["store"].find_delivery_by_message("msg-art-1") is None
+
+
 def test_status_and_cancel_routes_via_service(setup):
     setup["handler"].handle(make_envelope())
     status = setup["service"].handle_status_body({"mission_id": "mission-test-001"})

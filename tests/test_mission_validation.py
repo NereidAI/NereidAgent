@@ -146,16 +146,35 @@ def test_local_media_catalog_matches_published_coordinates_and_classes():
 
 
 def test_published_media_capabilities_validate_and_bind():
-    for capability, risk in (
-        ("media.capture_still", "media"),
-        ("media.record_clip", "media"),
-        ("artifact.collect_logs", "maintenance"),
+    for capability, risk, params in (
+        ("media.capture_still", "media", {"format": "png"}),
+        ("media.record_clip", "media", {"duration_s": 5}),
+        ("artifact.collect_logs", "maintenance", {"types": ["agent"]}),
     ):
-        mission = make_mission(steps=[make_step("s", capability, risk=risk)])
+        mission = make_mission(
+            steps=[make_step("s", capability, risk=risk, params=params)]
+        )
         normalized = validate_mission(mission)
         step = normalized["_normalized_steps"][0]
         assert step["capability"] == capability
         assert step["catalog_bound"] is True
+
+
+def test_media_params_validation_rejects_missing_unknown_and_out_of_range():
+    for capability, params in (
+        ("media.record_clip", {}),
+        ("media.capture_still", {"format": "gif"}),
+        ("media.capture_still", {"unknown": 1}),
+        ("media.record_clip", {"duration_s": 301}),
+        ("artifact.collect_logs", {"types": "agent"}),
+    ):
+        risk = "maintenance" if capability == "artifact.collect_logs" else "media"
+        mission = make_mission(
+            steps=[make_step("s", capability, risk=risk, params=params)]
+        )
+        with pytest.raises(MissionValidationError) as ei:
+            validate_mission(mission)
+        assert ei.value.code == "invalid_media_params"
 
     # strict_catalog=True is robot-catalog-only and rejects the media mirror.
     media = make_mission(

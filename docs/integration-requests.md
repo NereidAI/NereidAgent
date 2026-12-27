@@ -154,6 +154,28 @@ Agent side: `nereid_agent/link.py` already implements `LinkClient`
 (`POST {NEREIDAGENT_LINK_URL}/command_task`) and `MockLinkClient`
 (default when the URL is empty).
 
+Agent durable event/artifact transport handoff (2026-12-27): the Agent now
+persists ordered `nereid.event/v1`/audit events, Artifact v1 spool/manifests,
+upload-completion/failure events, an explicit stoppable `OutboxDispatcher`
+seam and a spool retention cleaner. Link/Edge still need to provide:
+
+1. authenticated Agent→Link event-ingest endpoint/client with idempotency by
+   `event_id`/`(aggregate_key, seq)` and durable acks (map ack back to
+   `event_outbox.acked_at`);
+2. artifact streaming/chunk upload endpoint (+ resumable session/chunk fields)
+   with server-side SHA-256/size verification, stable storage key (never a
+   signed URL/secret persisted by Agent) and idempotent completion mapping to
+   `artifacts.storage_status='available'`;
+3. signed-URL retrieval owned by Link/consumers, never stored in events/audit;
+4. inbound `POST /api/v3/agent/delivery` contracts for `agent.event`
+   (`agent.event.write`) and `artifact.upload` (`artifact.write`) — the Agent
+   keeps these authenticated-but-`501` until Link/Edge define them;
+5. Edge forwarding/auth header and media-marker expectations for the final
+   `POST /api/v3/agent/delivery` route and real media artifacts.
+
+See [`outbox-artifacts.md`](outbox-artifacts.md) §8 for the exact handoff
+list.
+
 ## NereidIdentity — service identity
 
 Provide an OIDC client for `nereid-agent` (and the Pilot/Link/Sage

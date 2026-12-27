@@ -19,11 +19,17 @@ from .model import Client
 from .edgex import EdgexBackend
 from .link import LinkClient, MockLinkClient
 from .outbox import ArtifactStore
+from .media import (
+    DeterministicLocalMediaProducer,
+    MediaExecutor,
+    MediaProducerRegistry,
+)
 from .missions import (
     DeliveryHandler,
     EdgeTokenAuthenticator,
     MissionError,
     MissionService,
+    MissionStore,
 )
 from .plan import execute_plan, validate_plan
 from .sage import SageClient
@@ -64,6 +70,7 @@ class App:
         )
         self.loop: Loop | None = None
         self.artifact_store: ArtifactStore | None = None
+        self.media_executor: MediaExecutor | None = None
 
     def create_and_run(self) -> int:
         _throttle_busy_watchers()
@@ -144,18 +151,57 @@ class App:
         )
         edge_auth = EdgeTokenAuthenticator.from_env()
         try:
-            mission_service = MissionService.open(mission_db, provider=provider)
+            mission_store = MissionStore.open(mission_db)
             # Outbox/audit/artifact local durable half. This only wires explicit
             # replay/dispatch seams; no background thread or network client starts.
             self.confirm.set_audit_sink(
-                mission_service.store.outbox.insert_audit_record
+                mission_store.outbox.insert_audit_record
             )
             self.artifact_store = ArtifactStore(
-                mission_service.store.conn,
+                mission_store.conn,
                 artifact_spool,
-                lock=mission_service.store.lock,
-                outbox=mission_service.store.outbox,
+                lock=mission_store.lock,
+                outbox=mission_store.outbox,
                 auditor=self.confirm,
+            )
+            media_producer_name = os.environ.get(
+                "NEREIDAGENT_MEDIA_PRODUCER", ""
+            ).strip().lower()
+            media_producers = MediaProducerRegistry()
+            if media_producer_name:
+                if media_producer_name != "local-deterministic":
+                    service.logger().error(
+                        "unsupported NEREIDAGENT_MEDIA_PRODUCER value; only "
+                        "'local-deterministic' is shipped for synthetic local tests"
+                    )
+                    return -1
+                devices = [
+                    item.strip()
+                    for item in os.environ.get(
+                        "NEREIDAGENT_LOCAL_MEDIA_DEVICES", ""
+                    ).split(",")
+                    if item.strip()
+                ]
+                local_producer = DeterministicLocalMediaProducer()
+                for device_id in dict.fromkeys(devices):
+                    media_producers.register(device_id, local_producer)
+                if devices:
+                    service.logger().warn(
+                        "synthetic deterministic local media producer enabled for "
+                        f"explicit device(s): {', '.join(dict.fromkeys(devices))}; "
+                        "outputs are marked synthetic and are not hardware evidence"
+                    )
+                else:
+                    service.logger().warn(
+                        "NEREIDAGENT_MEDIA_PRODUCER=local-deterministic set but "
+                        "NEREIDAGENT_LOCAL_MEDIA_DEVICES is empty; media execution "
+                        "remains fail-closed"
+                    )
+            self.media_executor = MediaExecutor(self.artifact_store, media_producers)
+            mission_service = MissionService(
+                mission_store,
+                provider=provider,
+                media_executor=self.media_executor,
             )
             mission_service.artifact_store = self.artifact_store
             mission_handler = DeliveryHandler(

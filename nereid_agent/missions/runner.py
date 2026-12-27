@@ -22,6 +22,7 @@ one Mission to its next terminal/paused point synchronously per call.
 from __future__ import annotations
 
 import logging
+import os
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
@@ -30,7 +31,7 @@ from . import states
 from .control import MissionControl
 from .errors import MissionError
 from .store import MissionStore, snapshot_mission
-from .validator import DEFERRED_STEP_RISKS, parse_timestamp
+from .validator import parse_timestamp
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,11 @@ def build_mission_context(
         if not correlation.get(key) and envelope_correlation.get(key):
             correlation[key] = envelope_correlation[key]
     authority = mission.get("authorization") or {}
+    edge_id = str(
+        mission.get("edge_id")
+        or correlation.get("edge_id")
+        or os.environ.get("NEREIDAGENT_EDGE_ID", "edge-local")
+    )
     return {
         "tenant_id": mission["tenant_id"],
         "session_id": str(correlation.get("session_id", "")),
@@ -79,6 +85,7 @@ def build_mission_context(
         "mission_id": mission["mission_id"],
         "plan_id": str(correlation.get("plan_id", "")),
         "step_id": step_id,
+        "edge_id": edge_id,
         "grant_id": str(mission.get("grant_id") or authority.get("grant_id") or ""),
         "mission_version": "mission/v1",
         GRANT_CONTEXT_KEY: True,
@@ -86,19 +93,43 @@ def build_mission_context(
 
 
 class ProviderStepExecutor:
-    """Execute one Mission step through the existing meta-tool provider.
+    """Execute one Mission step through the meta-tool provider or media seam.
 
-    Read steps use ``query_device``; write/stop/media/maintenance steps use
-    ``invoke_device``. The Mission grant context lets ordinary writes skip
-    the interactive confirmation token while the provider's canonical hash,
-    Sage gate and audit behaviour remain unchanged.
+    Read steps use ``query_device``; robot write/stop steps use
+    ``invoke_device``. Recognized media/maintenance capabilities are routed to
+    the injected :class:`nereid_agent.media.MediaExecutor`, which fails closed
+    when no media producer adapter is configured for the device. The Mission
+    grant context lets ordinary writes skip the interactive confirmation token
+    while canonical hash, Sage gate and audit remain unchanged.
     """
 
-    def __init__(self, provider: Any) -> None:
+    def __init__(self, provider: Any, *, media_executor: Any = None) -> None:
         self._provider = provider
+        self._media_executor = media_executor
 
     def execute(self, step: dict[str, Any], context: dict[str, Any]) -> Any:
-        raise_if_deferred(step)
+        from ..capabilities.catalog import CAPABILITIES
+        from ..capabilities.media_catalog import MEDIA_CAPABILITIES
+
+        capability = step["capability"]
+        if capability in MEDIA_CAPABILITIES:
+            if self._media_executor is None:
+                raise MissionError(
+                    f"no media executor is configured for {capability!r}; "
+                    "media/maintenance execution fails closed",
+                    code="media_adapter_unavailable",
+                )
+            return self._media_executor.execute(step, context)
+        if self._provider is None:
+            raise MissionError(
+                f"no device provider is configured for {capability!r}",
+                code="capability_executor_unavailable",
+            )
+        if capability not in CAPABILITIES:
+            raise MissionError(
+                f"no executor is configured for capability {capability!r}",
+                code="capability_executor_unavailable",
+            )
         # device_id is injected into the server context by MissionRunner.
         device_id = str(context.get("device_id", ""))
         if step["risk"] == "read":
@@ -106,7 +137,7 @@ class ProviderStepExecutor:
                 "query_device",
                 {
                     "device_id": device_id,
-                    "capability": step["capability"],
+                    "capability": capability,
                     "args": step["params"],
                 },
                 context,
@@ -115,7 +146,7 @@ class ProviderStepExecutor:
             "invoke_device",
             {
                 "device_id": device_id,
-                "function": step["capability"],
+                "function": capability,
                 "args": step["params"],
             },
             context,
@@ -131,33 +162,28 @@ class ProviderStepExecutor:
         return result
 
 
-def raise_if_deferred(step: dict[str, Any]) -> None:
-    """Media/maintenance capabilities are recognized but not executable yet.
+def _artifact_refs_from_result(result: Any) -> list[dict[str, Any]]:
+    """Extract safe artifact refs from a step result for events/audit."""
+    if not isinstance(result, dict):
+        return []
+    refs = result.get("artifact_refs")
+    if isinstance(refs, list) and all(isinstance(ref, dict) for ref in refs):
+        return [dict(ref) for ref in refs]
+    artifacts = result.get("artifacts")
+    if isinstance(artifacts, list):
+        out: list[dict[str, Any]] = []
+        for manifest in artifacts:
+            if not isinstance(manifest, dict):
+                continue
+            if "artifact_id" in manifest and "sha256" in manifest and "kind" in manifest:
+                from ..outbox.artifacts import artifact_ref_from_manifest
 
-    The validator binds the three published ``media-capabilities/v1@1.0.0``
-    ids; their device executors, spool and upload pipeline land in the later
-    artifact slice. Unknown media/maintenance ids never reach the runner
-    because validation rejects them fail-closed.
-    """
-    from ..capabilities.catalog import CAPABILITIES
-    from ..capabilities.media_catalog import MEDIA_CAPABILITIES
-
-    capability = step["capability"]
-    if capability in MEDIA_CAPABILITIES:
-        raise MissionError(
-            f"executor for {capability!r} "
-            f"({MEDIA_CAPABILITIES[capability].risk}) is deferred to the "
-            "artifact/media slice; the contract is validated but no executor "
-            "is shipped in this slice",
-            code="capability_executor_deferred",
-        )
-    # Defensive fallback for any non-robot capability that bypassed validation.
-    if capability not in CAPABILITIES and step["risk"] in DEFERRED_STEP_RISKS:
-        raise MissionError(
-            f"executor for {capability!r} ({step['risk']}) is deferred "
-            "to the artifact/maintenance slice",
-            code="capability_executor_deferred",
-        )
+                try:
+                    out.append(artifact_ref_from_manifest(manifest))
+                except KeyError:
+                    continue
+        return out
+    return []
 
 
 class MissionRunner:
@@ -169,6 +195,7 @@ class MissionRunner:
         *,
         executor: StepExecutor | None = None,
         provider: Any = None,
+        media_executor: Any = None,
         sleeper: Callable[[float], None] | None = None,
         clock: Callable[[], datetime] | None = None,
         control: MissionControl | None = None,
@@ -177,10 +204,14 @@ class MissionRunner:
         self._provider = provider
         self.control = control or MissionControl.from_store(store)
         self._executor = executor or (
-            ProviderStepExecutor(provider) if provider is not None else None
+            ProviderStepExecutor(provider, media_executor=media_executor)
+            if provider is not None or media_executor is not None
+            else None
         )
         if self._executor is None:
-            raise ValueError("MissionRunner requires an executor or a provider")
+            raise ValueError(
+                "MissionRunner requires an executor, a provider or a media executor"
+            )
         # Injected sleepers (tests) keep their exact call semantics; the
         # default real sleeper is replaced by an event-interruptible wait.
         self._sleep_injected = sleeper is not None
@@ -407,12 +438,16 @@ class MissionRunner:
                 attempts=attempt_no,
                 result=result,
             )
+            event_payload: dict[str, Any] = {"attempts": attempt_no}
+            artifact_refs = _artifact_refs_from_result(result)
+            if artifact_refs:
+                event_payload["artifact_refs"] = artifact_refs
             self.store.add_event(
                 mission_id,
                 states.EVENT_STEP_SUCCEEDED,
                 state=states.STARTED,
                 step_id=step_id,
-                payload={"attempts": attempt_no},
+                payload=event_payload,
             )
             return "succeeded"
 

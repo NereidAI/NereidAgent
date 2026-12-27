@@ -1,13 +1,15 @@
 # Durable Missions, Delivery Envelope and Deterministic Runner
 
-Status: **Mission/delivery and local outbox/artifact slices landed in the
-current working tree on 2026-12-27 (Asia/Shanghai).** This document covers
-durable Mission intake, a stdlib SQLite store with numbered migrations, the
-`nereid.delivery/v1` HTTP entry point, idempotency, status/cancel, and
-deterministic runner basics. The durable outgoing event/audit outbox and local
-Artifact v1 spool/manifest are documented separately in
-[`outbox-artifacts.md`](outbox-artifacts.md). Real Link/Edge network transport,
-chunk upload and real-robot verification remain later cross-repo work.
+Status: **Mission/delivery, local outbox/artifact, media executor and
+dispatcher/retention slices landed in the current working tree on 2026-12-27
+(Asia/Shanghai).** This document covers durable Mission intake, a stdlib SQLite
+store with numbered migrations, the `nereid.delivery/v1` HTTP entry point,
+idempotency, status/cancel, deterministic runner, and local media/maintenance
+execution. The durable outgoing event/audit outbox, local Artifact v1
+spool/manifest, explicit stoppable dispatcher seam and retention cleaner are
+documented separately in [`outbox-artifacts.md`](outbox-artifacts.md). Real
+Link/Edge network transport, chunk upload and real-robot verification remain
+later cross-repo work.
 
 Contract sources (read-only, owned by NereidPilot):
 
@@ -39,7 +41,8 @@ otherwise.
 | `nereid_agent/missions/service.py` | Intake (persist-before-execute), status/cancel bodies, `recover_interrupted()` |
 | `nereid_agent/missions/auth.py` | Framework-agnostic loopback/bearer transport authenticator |
 | `nereid_agent/missions/delivery.py` | Framework-agnostic `nereid.delivery/v1` handler and scope table |
-| `nereid_agent/capabilities/media_catalog.py` | Agent-local mirror of `media-capabilities/v1@1.0.0` (three media/maintenance ids) |
+| `nereid_agent/capabilities/media_catalog.py` | Agent-local mirror of `media-capabilities/v1@1.0.0` (three media/maintenance ids) and parameter validation |
+| `nereid_agent/media.py` | Testable media/maintenance executors, explicit per-device producer adapter registry, synthetic deterministic local producer |
 
 ## 2. Database migration and configuration
 
@@ -67,6 +70,12 @@ Environment variables (also documented in `.env.example`):
 |---|---|---|
 | `NEREIDAGENT_MISSION_DB` | `/app/data/missions.db` | SQLite path; WAL sidecar files (`-wal`, `-shm`) live next to it; migration 002 adds outbox/artifact tables |
 | `NEREIDAGENT_ARTIFACT_SPOOL` | `/app/data/artifacts` | Local Artifact v1 byte spool; see [`outbox-artifacts.md`](outbox-artifacts.md) |
+| `NEREIDAGENT_MEDIA_PRODUCER` | _unset_ | Empty keeps media/maintenance fail-closed. The only shipped value is `local-deterministic` (clearly synthetic local test producer, never hardware evidence) |
+| `NEREIDAGENT_LOCAL_MEDIA_DEVICES` | _empty_ | Comma-separated explicit device ids (or `*`) allowed to use `local-deterministic` |
+| `NEREIDAGENT_ARTIFACT_RETENTION_DAYS` | `7` | Local-spool retention window for uploaded `standard` artifacts once the cleaner is invoked |
+| `NEREIDAGENT_ARTIFACT_EVIDENCE_RETENTION_DAYS` | `90` | Retention window for uploaded `evidence` artifacts |
+| `NEREIDAGENT_ARTIFACT_EPHEMERAL_RETENTION_DAYS` | `1` | Retention window for uploaded `ephemeral` artifacts |
+| `NEREIDAGENT_ARTIFACT_CLEANUP_LOCAL_SPOOL` | `false` | Opt-in to deleting bytes for `storage.provider=local-spool`; default keeps authoritative local bytes |
 | `NEREIDAGENT_EDGE_TOKEN` | _unset_ | Shared bearer secret for non-loopback callers of the delivery/status/cancel routes |
 | `NEREIDAGENT_TRUST_LOOPBACK` | `true` | Set `false` to require the bearer even from `127.0.0.1`/`::1` |
 | `NEREIDAGENT_MIGRATIONS_DIR` | repo `migrations/` | Override the paired-SQL directory (tests/packaging) |
@@ -215,11 +224,18 @@ Catalog binding is fail-closed against two published mirrors:
   `media.fake_brand_upload`) is rejected.
 
 The Pilot vector `MISSION-V1-MIXED-01` uses `media.capture_still`, which is
-now recognized via the media mirror. Recognition is not execution: these
-three ids have no in-Agent executor in this slice, so the runner records
-`capability_executor_deferred` (and applies the step failure policy) until
-the artifact/media slice ships the executors and upload pipeline. A parity
-test compares the mirror's coordinate/version/ids/classes against
+recognized and parameter-validated via the media mirror. The three media /
+maintenance ids execute through `nereid_agent.media.MediaExecutor`, which
+spools real files through `ArtifactStore.store_bytes` and emits real Artifact
+v1 manifests with Mission/step/correlation metadata. Execution is explicit and
+fail-closed: a device/capability without a registered `MediaProducer` adapter
+fails with `media_adapter_unavailable` and writes no artifact or fabricated
+capture evidence. `DeterministicLocalMediaProducer` is a clearly marked
+synthetic local producer for tests/offline demos, enabled in `main.py` only by
+explicit `NEREIDAGENT_MEDIA_PRODUCER=local-deterministic` plus an explicit
+`NEREIDAGENT_LOCAL_MEDIA_DEVICES` list; it is not a real camera/video/log
+hardware producer. A parity test compares the mirror's
+coordinate/version/ids/classes against
 `../NereidPilot/contracts/capabilities/media-capabilities-v1.json` when the
 sibling checkout exists; the local mirror tests run standalone.
 `validate_mission(..., strict_catalog=True)` restricts binding to the robot
@@ -344,38 +360,45 @@ Link/Edge transport slice and are **not** described as complete here.
 Automatic startup resume is intentionally disabled. `main.py` opens/checks the
 database but does not run recovery or migrations on boot.
 
-## 7. Retention boundary (not implemented this slice)
+## 7. Retention boundary
 
-No cleaner ships in this slice. Recommended boundary: retain terminal
-Missions and their steps/attempts/events plus idempotency rows for the
-audit/evidence window (suggested 90 days, operator policy); never age-purge
-`safety_paused` Missions until reconciled. The future hook belongs on
-`MissionStore` as
-`purge_terminal(older_than, keep_unacknowledged=True)` (one transaction:
-attempts/events/steps then Mission; skip Missions referenced by unacknowledged
-delivery rows). Migration 002 adds outbox/artifact tables; their future
-compaction/retention cleaner should sit beside this hook, while artifact bytes
-are reclaimed independently from the filesystem spool/object storage. This
-slice intentionally preserves spool bytes after upload acknowledgement.
+The local Artifact spool retention cleaner is implemented on `ArtifactStore`:
+
+- `ArtifactRetentionPolicy` configures per-class retention (`standard`,
+  `evidence`, `ephemeral`) and defaults to 7/90/1 days; `from_env()` reads the
+  `NEREIDAGENT_ARTIFACT_*` variables listed in §2.
+- `ArtifactStore.cleanup_uploaded_spool(policy)` (alias
+  `apply_retention_policy`) deletes only bytes for rows with
+  `storage_status='available'` and a durable upload acknowledgement
+  (`acked_at`) older than the configured window.
+- Pending, failed and uploading artifacts are never selected regardless of age;
+  `storage.provider=local-spool` is treated as authoritative remote storage and
+  retained unless `NEREIDAGENT_ARTIFACT_CLEANUP_LOCAL_SPOOL=true`.
+- Database manifests and event/audit references remain intact after local copy
+  deletion so the remote storage key/hash stays resolvable.
+
+Mission/terminal-row and outbox compaction remain a future operator policy:
+retain terminal Missions and their steps/attempts/events plus idempotency rows
+for the audit/evidence window (suggested 90 days, operator policy); never
+age-purge `safety_paused` Missions until reconciled. The recommended future
+hook remains `MissionStore.purge_terminal(older_than,
+keep_unacknowledged=True)`.
 
 ## 8. Verification
 
 ```bash
 make verify PYTHON=/tmp/opencode/nereidagent-venv/bin/python
-# 176 passed
+# 191 passed
 
-# Focused Mission/delivery suite:
+# Focused media executor/artifact production suite:
 /tmp/opencode/nereidagent-venv/bin/python -m pytest -q \
-  tests/test_mission_migrations.py tests/test_mission_validation.py \
-  tests/test_mission_runner.py tests/test_delivery.py
-# 56 passed
+  tests/test_media_executor.py tests/test_artifact_spool.py
+# 18 passed
 
-# Focused outbox/audit/artifact + Mission integration suite:
+# Focused dispatcher/recovery/stop suite:
 /tmp/opencode/nereidagent-venv/bin/python -m pytest -q \
-  tests/test_event_outbox.py tests/test_audit_outbox.py \
-  tests/test_artifact_spool.py tests/test_mission_migrations.py \
-  tests/test_mission_runner.py tests/test_delivery.py
-# 63 passed
+  tests/test_dispatcher.py tests/test_event_outbox.py tests/test_audit_outbox.py
+# 20 passed
 
 # Concurrency cancel regression (threaded):
 /tmp/opencode/nereidagent-venv/bin/python -m pytest -q \
@@ -390,30 +413,36 @@ make verify PYTHON=/tmp/opencode/nereidagent-venv/bin/python
 
 Tests use temporary SQLite DBs, fake/in-memory executors and backends, a
 scripted Sage allow verdict, an injectable sleeper/clock, real `threading`
-Events for the cancel-control regression, and no live robot, network or EdgeX
-SDK. `tests/test_main_import.py` continues to cover the real `main.py` import
-(EdgeX SDK installed in the private venv). The two threaded cancel tests were
-additionally stress-run 25 times in a loop with no failure or deadlock.
+Events for the cancel-control regression and dispatcher start/stop, and no
+live robot, network or EdgeX SDK. `tests/test_main_import.py` continues to
+cover the real `main.py` import (EdgeX SDK installed in the private venv). The
+two threaded cancel tests were additionally stress-run 25 times in a loop with
+no failure or deadlock.
 
 ## 9. Deferred to the next slices (handoff)
 
 1. **Remote outbox/artifact transport**: the local durable outbox, audit
-   dual-write, Artifact v1 spool/manifest and injectable replay/upload seams are
-   implemented; see [`outbox-artifacts.md`](outbox-artifacts.md). The real
-   authenticated Link/Edge event ingress, chunked artifact upload, remote ack
-   mapping, outbox compaction and retention deletion remain follow-up work.
+   dual-write, Artifact v1 spool/manifest, explicit stoppable
+   `OutboxDispatcher` seam, upload-completion/failure events and retention
+   cleaner are implemented; see [`outbox-artifacts.md`](outbox-artifacts.md).
+   The real authenticated Link/Edge event ingress, chunked artifact upload,
+   remote ack mapping and outbox/mission compaction remain follow-up work.
    Inbound `agent.event` / `artifact.upload` delivery still returns `501` at
-   the existing route boundary.
-2. **Media/artifact executors**: implement the device executors for the three
-   catalogued media capabilities (`media.capture_still`, `media.record_clip`,
-   `artifact.collect_logs`), produce artifacts through `ArtifactStore`, and
-   replace the runner's `capability_executor_deferred` path with real execution.
+   the existing route boundary until the Link/Edge contract lands.
+2. **Media/artifact executors**: the local/testable executors for the three
+   catalogued capabilities (`media.capture_still`, `media.record_clip`,
+   `artifact.collect_logs`) produce real Artifact v1 manifests/spool bytes and
+   emit artifact refs on `mission.step.succeeded`; missing producer adapters
+   fail closed. A real device/camera/video/log producer adapter still needs
+   hardware integration; the shipped deterministic local producer is synthetic
+   test/offline output only.
 3. **Link/Edge transport and cryptographic trust**: deliver outbox events and
    receive `nereid.delivery/v1` envelopes over NereidLink northbound rather
    than only the local HTTP route; map Link machine identity to the same
    `link_machine_bearer` scope table; add cryptographic verification of cloud
    grants/signatures and full Link machine-identity/scopes (the current
    bearer/loopback check authenticates only the local transport peer).
+   Inbound `agent.event` and `artifact.upload` stay authenticated-but-`501`.
 4. **Real-device verification**: exercise cancel compensation (including a
    genuinely in-flight navigation goal), artifact capture/upload and the grant
    bridge against the EdgeX backend with the two-brand adapters on the lab

@@ -13,6 +13,7 @@ import pytest
 from nereid_agent.missions.migrate import connect, migrate_up
 from nereid_agent.outbox import (
     ArtifactConflict,
+    ArtifactRetentionPolicy,
     ArtifactStore,
     ArtifactUploadError,
     LocalSpoolUploader,
@@ -113,16 +114,9 @@ def test_bytes_are_hashed_fsynced_atomically_and_manifest_is_exact(tmp_path):
     with store.open_bytes("art-1") as handle:
         assert handle.read() == payload
     assert (tmp_path / "spool" / "art-1" / f"{expected_hash}.bin").is_file()
-
-    events = store.outbox.list_for_aggregate("mission:m1")
-    assert len(events) == 1
-    event = events[0]["event"]
-    assert event["event_type"] == "artifact.available"
-    ref = event["artifact_refs"][0]
-    assert ref["artifact_id"] == "art-1"
-    assert ref["sha256"] == expected_hash
-    assert ref["size_bytes"] == len(payload)
-    assert "hello-artifact-bytes" not in json.dumps(event)
+    # Spooling is not upload: artifact.available waits for a verified uploader
+    # receipt and no event is emitted at local persistence time.
+    assert store.outbox.list_for_aggregate("mission:m1") == []
 
     # Structured metadata survives reopening.
     reopened = ArtifactStore(connect(db), tmp_path / "spool")
@@ -158,7 +152,7 @@ def test_same_id_and_hash_is_idempotent_but_different_bytes_conflicts(tmp_path):
     first = store.store_bytes(b"same", artifact_id="art-idem", idempotency_key="key-1", **_kwargs())
     second = store.store_bytes(b"same", artifact_id="art-idem", idempotency_key="key-1", **_kwargs())
     assert second == first
-    assert len(store.outbox.list_for_aggregate("mission:m1")) == 1
+    assert len(store.outbox.list_for_aggregate("mission:m1")) == 0
 
     with pytest.raises(ArtifactConflict, match="different content"):
         store.store_bytes(b"different", artifact_id="art-idem", **_kwargs())
@@ -228,7 +222,7 @@ def test_failure_retry_reopen_and_idempotent_remote_object(tmp_path):
         e["event"]["event_type"]
         for e in store.outbox.list_for_aggregate("mission:m1")
     ]
-    assert failed_events == ["artifact.available", "artifact.upload_failed"]
+    assert failed_events == ["artifact.upload_failed"]
 
     # Backoff time advances; a new process/connection reopens spool and DB.
     current[0] += timedelta(seconds=2)
@@ -241,6 +235,11 @@ def test_failure_retry_reopen_and_idempotent_remote_object(tmp_path):
     assert list(uploader.objects) == ["art-retry"]
     assert uploader.objects["art-retry"] == b"retry-bytes"
     assert reopened.get_manifest("art-retry")["storage"]["status"] == "available"
+    events = [
+        e["event"]["event_type"]
+        for e in reopened.outbox.list_for_aggregate("mission:m1")
+    ]
+    assert events == ["artifact.upload_failed", "artifact.available"]
 
 
 def test_hash_mismatch_receipt_fails_then_correct_replay_succeeds(tmp_path):
@@ -335,6 +334,182 @@ def test_pending_artifact_survives_restart_and_dispatches(tmp_path):
     assert len(reopened.list_pending()) == 1
     result = reopened.dispatch_pending_artifacts(FakeUploader())
     assert result["succeeded"] == ["art-restart"]
+
+
+def test_retention_cleaner_never_deletes_unuploaded_and_respects_policy(tmp_path):
+    current = [datetime(2026, 12, 27, 0, 0, tzinfo=timezone.utc)]
+    store, db = _store(tmp_path, clock=lambda: current[0])
+
+    store.store_bytes(
+        b"failed-keep", artifact_id="art-failed", **_kwargs(mission_id="m-failed", correlation={"mission_id": "m-failed"})
+    )
+    store.store_bytes(
+        b"remote-std", artifact_id="art-remote-std", **_kwargs(mission_id="m-std", correlation={"mission_id": "m-std"}, retention_class="standard")
+    )
+    store.store_bytes(
+        b"remote-eph", artifact_id="art-remote-eph", **_kwargs(mission_id="m-eph", correlation={"mission_id": "m-eph"}, retention_class="ephemeral")
+    )
+
+    class SelectiveUploader(FakeUploader):
+        def upload(self, manifest, file_obj):  # noqa: ANN001
+            if manifest["artifact_id"] == "art-failed":
+                raise RuntimeError("still failing")
+            return super().upload(manifest, file_obj)
+
+    first_dispatch = store.dispatch_pending_artifacts(SelectiveUploader())
+    assert first_dispatch["succeeded_count"] == 2
+    assert first_dispatch["failed"][0]["artifact_id"] == "art-failed"
+
+    store.store_bytes(
+        b"local-keep", artifact_id="art-local", **_kwargs(mission_id="m-local", correlation={"mission_id": "m-local"})
+    )
+    # Failed art-failed is still backing off, so the local receipt claims only
+    # the freshly spooled artifact-local row.
+    local_dispatch = store.dispatch_pending_artifacts(LocalSpoolUploader())
+    assert local_dispatch["succeeded"] == ["art-local"]
+    with store.lock:
+        store.conn.execute(
+            "UPDATE artifacts SET storage_provider='local-spool' WHERE artifact_id='art-local'"
+        )
+        store.conn.commit()
+
+    store.store_bytes(
+        b"uploading-keep", artifact_id="art-uploading", **_kwargs(mission_id="m-up", correlation={"mission_id": "m-up"})
+    )
+    store.begin_upload("art-uploading", "upload-active", 1024)
+    store.store_bytes(
+        b"pending-keep", artifact_id="art-pending", **_kwargs(mission_id="m-pending", correlation={"mission_id": "m-pending"})
+    )
+    store.store_bytes(
+        b"pending-late", artifact_id="art-pending-2", **_kwargs(mission_id="m-pending2", correlation={"mission_id": "m-pending2"})
+    )
+
+    policy = ArtifactRetentionPolicy(
+        standard_seconds=7 * 86400,
+        evidence_seconds=90 * 86400,
+        ephemeral_seconds=86400,
+        cleanup_local_spool_provider=False,
+    )
+    current[0] += timedelta(days=2)
+    cleanup = store.cleanup_uploaded_spool(policy)
+    assert "art-remote-eph" in cleanup["removed"]
+    assert "art-remote-std" not in cleanup["removed"]
+    assert not (tmp_path / "spool" / "art-remote-eph").exists()
+    assert (tmp_path / "spool" / "art-remote-std").exists()
+    for kept in ("art-pending", "art-pending-2", "art-failed", "art-uploading", "art-local"):
+        assert kept not in cleanup["removed"]
+        assert any((tmp_path / "spool" / kept).glob("*.bin"))
+
+    # Far future still never deletes unuploaded artifacts or local-spool
+    # authoritative bytes under the default policy.
+    current[0] += timedelta(days=365)
+    cleanup2 = store.apply_retention_policy(policy)
+    assert "art-remote-std" in cleanup2["removed"]
+    for kept in ("art-pending", "art-pending-2", "art-failed", "art-uploading", "art-local"):
+        assert kept not in cleanup2["removed"]
+        assert any((tmp_path / "spool" / kept).glob("*.bin"))
+    # Rows/manifests survive as audit metadata after byte cleanup.
+    assert store.get_manifest("art-remote-std")["storage"]["status"] == "available"
+    assert store.get_row("art-remote-eph") is not None
+
+    # Explicit operator opt-in can clean local-spool provider copies too.
+    permissive = ArtifactRetentionPolicy(
+        standard_seconds=0,
+        evidence_seconds=0,
+        ephemeral_seconds=0,
+        cleanup_local_spool_provider=True,
+    )
+    cleanup_local = store.cleanup_uploaded_spool(permissive)
+    assert "art-local" in cleanup_local["removed"]
+    assert not (tmp_path / "spool" / "art-local").exists()
+    # Unuploaded rows remain protected even with permissive local cleanup.
+    for kept in ("art-pending", "art-pending-2", "art-failed", "art-uploading"):
+        assert kept not in cleanup_local["removed"]
+        assert any((tmp_path / "spool" / kept).glob("*.bin"))
+
+
+def test_upload_receipt_requires_hash_size_and_never_persists_signed_url_or_secrets(tmp_path):
+    current = [datetime(2026, 12, 27, 0, 0, tzinfo=timezone.utc)]
+    store, db = _store(tmp_path, clock=lambda: current[0])
+    store.store_bytes(b"secret-check-bytes", artifact_id="art-secret", **_kwargs())
+
+    class UnsignedReceiptUploader:
+        def upload(self, manifest, file_obj):  # noqa: ANN001
+            data = file_obj.read()
+            return {
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "size_bytes": len(data),
+                "storage_provider": "fake-link",
+                "storage_key": "tenants/t/artifacts/art-secret",
+                "signed_url": "https://link.example/blob/art-secret?token=topsecret",
+                "upload_id": "u-1",
+            }
+
+    class SignedKeyUploader:
+        def upload(self, manifest, file_obj):  # noqa: ANN001
+            data = file_obj.read()
+            return {
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "size_bytes": len(data),
+                "storage_provider": "fake-link",
+                "storage_key": "https://link.example/blob?token=topsecret",
+            }
+
+    class FailingSecretUploader:
+        def upload(self, manifest, file_obj):  # noqa: ANN001
+            raise RuntimeError(
+                "upload failed POST https://link.example/blob?token=topsecret&sig=abc "
+                "Authorization: Bearer topsecretbearer"
+            )
+
+    first = store.dispatch_pending_artifacts(SignedKeyUploader())
+    assert first["failed_count"] == 1
+    row = store.get_row("art-secret")
+    assert row["storage_status"] == "failed"
+    assert "topsecret" not in row["last_error"]
+    assert (tmp_path / "spool" / "art-secret").exists()
+
+    current[0] += timedelta(seconds=2)
+    second = store.dispatch_pending_artifacts(FailingSecretUploader())
+    assert second["failed_count"] == 1
+    row = store.get_row("art-secret")
+    assert "topsecret" not in row["last_error"]
+    assert "topsecretbearer" not in row["last_error"]
+    assert "?token=" not in row["last_error"]
+    event_json = json.dumps(
+        [e["event"] for e in store.outbox.list_for_aggregate("mission:m1")]
+    )
+    assert "topsecret" not in event_json
+    assert "signed_url" not in event_json
+    assert (tmp_path / "spool" / "art-secret").exists()
+
+    current[0] += timedelta(seconds=2)
+    third = store.dispatch_pending_artifacts(UnsignedReceiptUploader())
+    assert third["succeeded"] == ["art-secret"]
+    manifest = store.get_manifest("art-secret")
+    assert manifest["storage"]["status"] == "available"
+    manifest_json = json.dumps(manifest)
+    assert "signed_url" not in manifest_json
+    assert "topsecret" not in manifest_json
+    events = store.outbox.list_for_aggregate("mission:m1")
+    available = [e["event"] for e in events if e["event"]["event_type"] == "artifact.available"]
+    assert len(available) == 1
+    assert "topsecret" not in json.dumps(available[0])
+    assert "signed_url" not in json.dumps(available[0])
+    assert "secret-check-bytes" not in json.dumps(available[0])
+
+    # A receipt without verifiable sha256/size does not count as completion.
+    store.store_bytes(b"unverified", artifact_id="art-unverified", **_kwargs())
+
+    class NoHashUploader:
+        def upload(self, manifest, file_obj):  # noqa: ANN001
+            return None
+
+    current[0] += timedelta(seconds=5)
+    result = store.dispatch_pending_artifacts(NoHashUploader())
+    assert result["failed"] and result["failed"][0]["artifact_id"] == "art-unverified"
+    assert store.get_row("art-unverified")["storage_status"] == "failed"
+    assert (tmp_path / "spool" / "art-unverified").exists()
 
 
 @pytest.mark.skipif(not PILOT_ARTIFACT_SCHEMA.exists(), reason="Pilot sibling checkout absent")
