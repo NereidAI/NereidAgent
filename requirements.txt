@@ -13,3 +13,5 @@ PyYAML>=6.0
 # Transitive dependencies of app-functions-sdk-py
 pyformance
 cbor2
+dataclasses-json
+marshmallow
