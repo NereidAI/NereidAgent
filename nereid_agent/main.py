@@ -12,11 +12,18 @@ from fastapi import HTTPException, Request
 from app_functions_sdk_py.factory import new_app_service
 
 from .agent import Loop
+from .capabilities import AdapterConfigError, load_registry
 from .config import ServiceConfig
 from .confirm import Manager
 from .model import Client
 from .edgex import EdgexBackend
 from .link import LinkClient, MockLinkClient
+from .missions import (
+    DeliveryHandler,
+    EdgeTokenAuthenticator,
+    MissionError,
+    MissionService,
+)
 from .plan import execute_plan, validate_plan
 from .sage import SageClient
 from .verify import verify_tool_calling
@@ -102,12 +109,49 @@ class App:
                     "http://edgex-core-command:59882",
                 ),
             )
-        provider = DcProvider(
-            backend,
-            self.confirm,
-            SageClient(os.environ.get("NEREIDAGENT_SAGE_URL", "")),
+        capabilities_dir = os.environ.get(
+            "NEREIDAGENT_CAPABILITIES_DIR", "res/capabilities"
         )
+        try:
+            registry = load_registry(capabilities_dir)
+        except AdapterConfigError as exc:
+            service.logger().error(f"invalid capability adapter configuration: {exc}")
+            return -1
+        if registry.adapters:
+            service.logger().info(
+                f"loaded {len(registry.adapters)} capability adapter(s) from {capabilities_dir}"
+            )
+
+        sage = SageClient(
+            os.environ.get("NEREIDAGENT_SAGE_URL", ""),
+            decision_id=os.environ.get("NEREIDAGENT_SAGE_DECISION_ID", ""),
+            token=os.environ.get("NEREIDAGENT_SAGE_TOKEN", ""),
+        )
+        provider = DcProvider(backend, self.confirm, sage, registry=registry)
         self.loop = Loop(client, provider, self.confirm, model.MaxSteps)
+
+        # Durable Mission/delivery slice. The database is never auto-migrated
+        # from route startup: a missing/old schema disables only the Mission
+        # routes with a clear 503 and an operator migration command, while all
+        # pre-existing routes stay intact.
+        mission_handler: DeliveryHandler | None = None
+        mission_service: MissionService | None = None
+        mission_db = os.environ.get("NEREIDAGENT_MISSION_DB", "/app/data/missions.db")
+        edge_auth = EdgeTokenAuthenticator.from_env()
+        try:
+            mission_service = MissionService.open(mission_db, provider=provider)
+            mission_handler = DeliveryHandler(
+                mission_service,
+                authenticator=edge_auth,
+                confirm=self.confirm,
+                plan_executor=lambda plan: execute_plan(plan, provider, self.confirm),
+            )
+            service.logger().info(f"mission store ready at {mission_db}")
+        except MissionError as exc:
+            service.logger().error(
+                f"mission delivery disabled: {exc}. Initialize with: "
+                f"python -m nereid_agent.missions.migrate up --db {mission_db}"
+            )
 
         async def run_handler(req: Request) -> Any:
             body = await req.json()
@@ -130,34 +174,19 @@ class App:
                         "args": body.get("args") or {},
                         "confirm_token": body.get("confirm_token", ""),
                     },
+                    {
+                        "plan_id": body.get("plan_id", ""),
+                        "run_id": body.get("run_id", ""),
+                    },
                 )
             except Exception as exc:  # noqa: BLE001
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         async def emergency_stop_handler(req: Request) -> Any:
-            # Deterministic stop: never via the LLM. Invoke the
-            # emergency_stop function on every device that exposes it.
-            self.confirm.audit("emergency-stop requested")
-            found = provider.call("get_device_functions", {"device_id": "*"})
-            device_ids = [
-                r.get("device_id", "")
-                for r in (found.get("results") or [])
-                if r.get("device_id")
-            ] or ["*"]
-            for device_id in device_ids:
-                try:
-                    provider.call(
-                        "invoke_device",
-                        {
-                            "device_id": device_id,
-                            "function": "emergency_stop",
-                            "args": {},
-                            "_skip_confirmation": True,
-                        },
-                    )
-                except Exception:  # noqa: BLE001 - best effort per device
-                    self.confirm.audit(f"emergency-stop failed device={device_id}")
-            return {"state": "stopped"}
+            # Deterministic stop: a separate route, never via the LLM/Plan
+            # meta-tools. It bypasses confirmation tokens and Sage (both may
+            # be unavailable in an emergency).
+            return await asyncio.to_thread(provider.emergency_stop_all)
 
         async def ping_handler(req: Request) -> Any:
             return {"serviceName": SERVICE_KEY, "ok": True}
@@ -171,6 +200,96 @@ class App:
 
         async def verify_handler(req: Request) -> Any:
             return verify_tool_calling(client)
+
+        def _mission_unavailable() -> HTTPException:
+            return HTTPException(
+                status_code=503,
+                detail={
+                    "code": "mission_store_unavailable",
+                    "message": (
+                        "Mission store is not migrated or unavailable; run "
+                        f"python -m nereid_agent.missions.migrate up --db {mission_db}"
+                    ),
+                },
+            )
+
+        def _authenticate_mission_request(req: Request) -> None:
+            # Authenticate before availability/body processing so a broken
+            # Mission database cannot turn the edge auth policy into an
+            # unauthenticated oracle.
+            try:
+                edge_auth.authenticate(
+                    dict(req.headers), req.client.host if req.client else ""
+                )
+            except MissionError as exc:
+                raise HTTPException(
+                    status_code=exc.http_status,
+                    detail={"code": exc.code, "message": str(exc)},
+                ) from exc
+
+        async def _mission_json_body(req: Request) -> dict[str, Any]:
+            try:
+                body = await req.json()
+            except Exception as exc:  # noqa: BLE001
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "invalid_json", "message": "request body must be valid JSON"},
+                ) from exc
+            if not isinstance(body, dict):
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "invalid_request_body",
+                        "message": "request body must be a JSON object",
+                    },
+                )
+            return body
+
+        async def delivery_handler(req: Request) -> Any:
+            _authenticate_mission_request(req)
+            if mission_handler is None:
+                raise _mission_unavailable()
+            body = await _mission_json_body(req)
+            headers = dict(req.headers)
+            client_host = req.client.host if req.client else ""
+            try:
+                response = await asyncio.to_thread(
+                    mission_handler.handle, body, headers, client_host
+                )
+            except MissionError as exc:
+                raise HTTPException(
+                    status_code=exc.http_status,
+                    detail={"code": exc.code, "message": str(exc)},
+                ) from exc
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse(status_code=response.status_code, content=response.body)
+
+        async def mission_status_handler(req: Request) -> Any:
+            _authenticate_mission_request(req)
+            if mission_service is None:
+                raise _mission_unavailable()
+            body = await _mission_json_body(req)
+            try:
+                return await asyncio.to_thread(mission_service.handle_status_body, body)
+            except MissionError as exc:
+                raise HTTPException(
+                    status_code=exc.http_status,
+                    detail={"code": exc.code, "message": str(exc)},
+                ) from exc
+
+        async def mission_cancel_handler(req: Request) -> Any:
+            _authenticate_mission_request(req)
+            if mission_service is None:
+                raise _mission_unavailable()
+            body = await _mission_json_body(req)
+            try:
+                return await asyncio.to_thread(mission_service.handle_cancel_body, body)
+            except MissionError as exc:
+                raise HTTPException(
+                    status_code=exc.http_status,
+                    detail={"code": exc.code, "message": str(exc)},
+                ) from exc
 
         async def dispatch_handler(req: Request) -> Any:
             body = await req.json()
@@ -190,6 +309,9 @@ class App:
             ("/api/v3/agent/run", run_handler),
             ("/api/v3/agent/confirm", confirm_handler),
             ("/api/v3/agent/emergency-stop", emergency_stop_handler),
+            ("/api/v3/agent/delivery", delivery_handler),
+            ("/api/v3/agent/missions/status", mission_status_handler),
+            ("/api/v3/agent/missions/cancel", mission_cancel_handler),
         ):
             try:
                 methods = ["GET", "POST"] if route == "/api/v3/agent/ping" else ["POST"]

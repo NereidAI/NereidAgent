@@ -67,19 +67,33 @@ def test_unknown_tool():
         DcProvider(FakeBackend(), Manager()).call("nope", {})
 
 
-def test_emergency_stop_bypasses_confirmation():
+def test_emergency_stop_rejected_through_meta_tool():
+    # Contract Option B / safety decision: emergency_stop is never callable
+    # through invoke_device (LLM/Plan path), even with an internal flag.
     backend = FakeBackend()
     provider = DcProvider(backend, Manager())
-    provider.call(
-        "invoke_device",
-        {
-            "device_id": "robot-001",
-            "function": "emergency_stop",
-            "args": {},
-            "_skip_confirmation": True,
-        },
-    )
+    with pytest.raises(Exception, match="emergency-stop"):
+        provider.call(
+            "invoke_device",
+            {
+                "device_id": "robot-001",
+                "function": "emergency_stop",
+                "args": {},
+                "_skip_confirmation": True,
+            },
+        )
+    assert backend.invoked == []
+
+
+def test_deterministic_emergency_route_bypasses_confirmation():
+    backend = FakeBackend()
+    provider = DcProvider(backend, Manager())
+    result = provider.emergency_stop_all()
+    assert result["state"] == "stopped"
     assert len(backend.invoked) == 1
+    selector, params = backend.invoked[0]
+    assert selector == "device(robot-001).function(emergency_stop)"
+    assert params == {}
 
 
 def test_invalid_confirm_token_rejected():

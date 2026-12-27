@@ -25,10 +25,10 @@ the EdgeX Python SDK fails on 3.11, while Device Connect imports on
 
 Natural-language control of sensors and robots through MCP and Device
 Connect, with model serving from NereidForge. The agent is the MCP
-client; it calls the four Device Connect meta-tools
+client; it calls the five permanent Device Connect meta-tools
 (`describe_fleet`, `list_devices`, `get_device_functions`,
-`invoke_device`). It does not expose an `/mcp` server as the primary
-design.
+`query_device`, `invoke_device`). It does not expose an `/mcp` server
+as the primary design.
 
 ## Boundaries
 
@@ -66,11 +66,20 @@ to the contract go through `NereidPilot` first, then are adopted here.
    second batch, after a dynamic-registration check.
 3. Entry via `AddCustomRoute("/api/v3/agent/run")` on
    `NewAppService("nereid-agent")`; no default pipeline.
-4. Model loop in `nereid_agent/agent.py`; the four meta-tools in
+4. Model loop in `nereid_agent/agent.py`; the five meta-tools in
    `nereid_agent/tools.py` call `device-connect-agent-tools`
    (`discover` / `invoke`) in-process — no stdio bridge.
-5. Physical `write` requires a confirmation token; every invocation is
-   audited. Emergency stop is a separate deterministic route.
+5. Physical `write` requires a one-time confirmation token or a durable
+   Mission execution grant; every invocation is audited. Emergency stop
+   is a separate deterministic route.
+
+## Durable Mission delivery
+
+The v0.0.1 slice adds SQLite-backed `mission/v1` intake, idempotent
+`nereid.delivery/v1` handling, cooperative cancellation, and status
+routes. Operators initialize the paired migration explicitly; see
+[`docs/mission-delivery.md`](docs/mission-delivery.md) for the API,
+trust boundary, recovery behavior, and current limitations.
 
 ## Next steps
 

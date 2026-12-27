@@ -145,6 +145,14 @@ class EdgexBackend:
             raise ValueError(f"unsupported invoke selector {selector!r}")
         device_id, function = m.group("device"), m.group("fn")
         url = f"{self._command}/api/v3/device/name/{device_id}/{function}"
+        # The capability layer knows the canonical risk and passes an explicit
+        # method. Legacy raw calls keep the original name-based heuristic.
+        method = str(kwargs.get("method", "")).upper()
+        if method == "GET":
+            return self._request_json("GET", url + "?ds-returnevent=true")
+        if method == "PUT":
+            payload = params if isinstance(params, dict) else {"value": params}
+            return self._request_json("PUT", url, payload)
         if function in READ_ONLY_FUNCTIONS:
             return self._request_json("GET", url + "?ds-returnevent=true")
         payload = params if isinstance(params, dict) else {"value": params}

@@ -19,14 +19,18 @@ never redefines it. Record decisions in those docs, not in chat only.
 - **Edge only.** NereidAgent is an EdgeX 4.0.2 App Service
   (`NewAppService("nereid-agent")`, no default pipeline). It never
   plans: large-scale planning belongs to NereidPilot. It executes
-  approved Plans through the four Device Connect meta-tools.
+  approved Plans through the five permanent meta-tools:
+  `describe_fleet`, `list_devices`, `get_device_functions`,
+  `query_device`, and `invoke_device`.
 - **Local predictors only.** The model endpoint is a local predictor
   (localhost / LAN / local inference). Cloud model access is forbidden;
   `max_steps` ≤ 3 at the edge. No vLLM/llama.cpp internals.
 - **Double gate.** Re-evaluate locally through NereidSage before every
   write; cloud approval does not imply edge permission. Physical
-  writes need a confirmation token; every invocation is audited.
-  Emergency stop is a separate deterministic route.
+  writes require a one-time confirmation token or a durable Mission
+  execution grant accepted by the local Mission service; every
+  invocation is audited. Emergency stop is a separate deterministic
+  route and is never exposed through Plan, Mission, or meta-tool calls.
 - **Separate from `NereidEdge`** (service key `nereid-edge`): do not
   add agent features there, and do not change its MQTT telemetry or
   northbound/southbound data handling.
