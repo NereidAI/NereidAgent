@@ -18,4 +18,4 @@ marshmallow
 xmltodict
 requests
 websocket-client
-numpy
+numpy<2
