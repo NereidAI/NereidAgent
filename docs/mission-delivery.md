@@ -1,12 +1,13 @@
 # Durable Missions, Delivery Envelope and Deterministic Runner
 
-Status: **Second coherent local slice landed on `oss-clean` working tree
-2026-12-27 (Asia/Shanghai); not committed.** This adds durable Mission intake,
-a stdlib SQLite store with numbered migrations, the `nereid.delivery/v1`
-HTTP entry point, idempotency, status/cancel, and deterministic runner basics.
-It does **not** include the durable outgoing event/audit outbox replay,
-artifact spool/chunk upload, Link/Edge network transport, or real-robot
-verification; those are explicit later slices.
+Status: **Mission/delivery and local outbox/artifact slices landed in the
+current working tree on 2026-12-27 (Asia/Shanghai).** This document covers
+durable Mission intake, a stdlib SQLite store with numbered migrations, the
+`nereid.delivery/v1` HTTP entry point, idempotency, status/cancel, and
+deterministic runner basics. The durable outgoing event/audit outbox and local
+Artifact v1 spool/manifest are documented separately in
+[`outbox-artifacts.md`](outbox-artifacts.md). Real Link/Edge network transport,
+chunk upload and real-robot verification remain later cross-repo work.
 
 Contract sources (read-only, owned by NereidPilot):
 
@@ -28,6 +29,8 @@ otherwise.
 |---|---|
 | `nereid_agent/missions/migrate.py` | Paired SQL migration discovery, up/down/status CLI, unknown-version refusal, WAL/FK pragmas |
 | `migrations/001_mission_delivery.{up,down}.sql` | `missions`, `mission_steps`, `mission_step_attempts`, `mission_events`, `delivery_messages` |
+| `migrations/002_outbox_artifacts.{up,down}.sql` | `event_outbox`, `audit_outbox`, `artifacts` (see [`outbox-artifacts.md`](outbox-artifacts.md)) |
+| `nereid_agent/outbox/` | Ordered event/audit outbox, replay transport seam, Artifact v1 spool/manifest/upload boundary |
 | `nereid_agent/missions/validator.py` | Mission v1 validation/normalization, budget default `50`, canonical bytes + `mission_hash` |
 | `nereid_agent/missions/store.py` | SQLite data access, append-only attempts/events, idempotency rows, recovery queries |
 | `nereid_agent/missions/states.py` | State/event vocabulary aligned to `mission-examples-v1` |
@@ -47,7 +50,7 @@ volume once:
 export NEREIDAGENT_MISSION_DB=/app/data/missions.db
 python -m nereid_agent.missions.migrate status --db "$NEREIDAGENT_MISSION_DB"
 python -m nereid_agent.missions.migrate up     --db "$NEREIDAGENT_MISSION_DB"
-python -m nereid_agent.missions.migrate down   --db "$NEREIDAGENT_MISSION_DB"   # roll back 001
+python -m nereid_agent.missions.migrate down --target 1 --db "$NEREIDAGENT_MISSION_DB"  # roll back 002 only
 ```
 
 `status` prints `current`/`latest`/`pending`. A database recording a migration
@@ -62,7 +65,8 @@ Environment variables (also documented in `.env.example`):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `NEREIDAGENT_MISSION_DB` | `/app/data/missions.db` | SQLite path; WAL sidecar files (`-wal`, `-shm`) live next to it |
+| `NEREIDAGENT_MISSION_DB` | `/app/data/missions.db` | SQLite path; WAL sidecar files (`-wal`, `-shm`) live next to it; migration 002 adds outbox/artifact tables |
+| `NEREIDAGENT_ARTIFACT_SPOOL` | `/app/data/artifacts` | Local Artifact v1 byte spool; see [`outbox-artifacts.md`](outbox-artifacts.md) |
 | `NEREIDAGENT_EDGE_TOKEN` | _unset_ | Shared bearer secret for non-loopback callers of the delivery/status/cancel routes |
 | `NEREIDAGENT_TRUST_LOOPBACK` | `true` | Set `false` to require the bearer even from `127.0.0.1`/`::1` |
 | `NEREIDAGENT_MIGRATIONS_DIR` | repo `migrations/` | Override the paired-SQL directory (tests/packaging) |
@@ -349,21 +353,29 @@ audit/evidence window (suggested 90 days, operator policy); never age-purge
 `MissionStore` as
 `purge_terminal(older_than, keep_unacknowledged=True)` (one transaction:
 attempts/events/steps then Mission; skip Missions referenced by unacknowledged
-delivery/outbox rows). The later durable-outbox slice should place its
-compaction next to this hook; artifact bytes are reclaimed independently from
-the filesystem spool/object storage.
+delivery rows). Migration 002 adds outbox/artifact tables; their future
+compaction/retention cleaner should sit beside this hook, while artifact bytes
+are reclaimed independently from the filesystem spool/object storage. This
+slice intentionally preserves spool bytes after upload acknowledgement.
 
 ## 8. Verification
 
 ```bash
 make verify PYTHON=/tmp/opencode/nereidagent-venv/bin/python
-# 150 passed (94 pre-slice + 56 Mission/delivery tests)
+# 176 passed
 
-# Focused:
+# Focused Mission/delivery suite:
 /tmp/opencode/nereidagent-venv/bin/python -m pytest -q \
   tests/test_mission_migrations.py tests/test_mission_validation.py \
   tests/test_mission_runner.py tests/test_delivery.py
 # 56 passed
+
+# Focused outbox/audit/artifact + Mission integration suite:
+/tmp/opencode/nereidagent-venv/bin/python -m pytest -q \
+  tests/test_event_outbox.py tests/test_audit_outbox.py \
+  tests/test_artifact_spool.py tests/test_mission_migrations.py \
+  tests/test_mission_runner.py tests/test_delivery.py
+# 63 passed
 
 # Concurrency cancel regression (threaded):
 /tmp/opencode/nereidagent-venv/bin/python -m pytest -q \
@@ -385,17 +397,17 @@ additionally stress-run 25 times in a loop with no failure or deadlock.
 
 ## 9. Deferred to the next slices (handoff)
 
-1. **Durable outgoing event/audit outbox**: persist `nereid.event/v1`
-   envelopes (`agent.accepted`, `mission.step.*`, `mission.safety_paused`,
-   `mission.completed`, …) in a new numbered migration, sequence/replay and
-   acknowledgment; `agent.event` delivery currently returns `501
-   agent_event_deferred`. Add outbox compaction beside the retention hook.
-2. **Artifact slice**: implement the executors for the three catalogued media
-   capabilities (`media.capture_still`, `media.record_clip`,
-   `artifact.collect_logs`), artifact-v1 manifests, filesystem spool (never
-   SQLite media BLOBs), resumable chunk upload and `artifact.upload`
-   (`artifact.write`) processing; replace the runner's
-   `capability_executor_deferred` path with real execution.
+1. **Remote outbox/artifact transport**: the local durable outbox, audit
+   dual-write, Artifact v1 spool/manifest and injectable replay/upload seams are
+   implemented; see [`outbox-artifacts.md`](outbox-artifacts.md). The real
+   authenticated Link/Edge event ingress, chunked artifact upload, remote ack
+   mapping, outbox compaction and retention deletion remain follow-up work.
+   Inbound `agent.event` / `artifact.upload` delivery still returns `501` at
+   the existing route boundary.
+2. **Media/artifact executors**: implement the device executors for the three
+   catalogued media capabilities (`media.capture_still`, `media.record_clip`,
+   `artifact.collect_logs`), produce artifacts through `ArtifactStore`, and
+   replace the runner's `capability_executor_deferred` path with real execution.
 3. **Link/Edge transport and cryptographic trust**: deliver outbox events and
    receive `nereid.delivery/v1` envelopes over NereidLink northbound rather
    than only the local HTTP route; map Link machine identity to the same
@@ -403,9 +415,10 @@ additionally stress-run 25 times in a loop with no failure or deadlock.
    grants/signatures and full Link machine-identity/scopes (the current
    bearer/loopback check authenticates only the local transport peer).
 4. **Real-device verification**: exercise cancel compensation (including a
-   genuinely in-flight navigation goal) and the grant bridge against the EdgeX
-   backend with the two-brand adapters on the lab cluster; this slice proves
-   the concurrency and wiring with threads and fakes only.
+   genuinely in-flight navigation goal), artifact capture/upload and the grant
+   bridge against the EdgeX backend with the two-brand adapters on the lab
+   cluster; the current gate proves concurrency, persistence and retry with
+   threads, temp spools and fakes only.
 5. **Contract hygiene**: the media mismatch is resolved by the published
    `media-capabilities/v1@1.0.0` mirror; if Pilot later adds more media or
    maintenance ids, extend `nereid_agent/capabilities/media_catalog.py` and

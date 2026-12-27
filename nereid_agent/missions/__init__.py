@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Durable Mission intake, SQLite store/state machine and delivery v1.
 
-This package is the second coherent local slice for NereidAgent. It deliberately
-does NOT include the durable outgoing event/audit outbox replay, artifact
-spool/chunk upload, Link/Edge network transport or real-robot verification;
-those remain later slices.
+This package owns Mission intake, persistence, deterministic execution and
+the inbound delivery boundary. Durable outgoing event/audit replay and the
+local Artifact v1 spool/manifest live in :mod:`nereid_agent.outbox`; the real
+Link/Edge network transport and chunk upload client remain later cross-repo
+work.
 """
 from __future__ import annotations
 

@@ -81,6 +81,12 @@ routes. Operators initialize the paired migration explicitly; see
 [`docs/mission-delivery.md`](docs/mission-delivery.md) for the API,
 trust boundary, recovery behavior, and current limitations.
 
+The durable outgoing event/audit outbox and local Artifact v1 spool/manifest
+are documented in
+[`docs/outbox-artifacts.md`](docs/outbox-artifacts.md). The Agent persists and
+replays these records through injectable seams; the real Link/Edge network and
+chunk upload clients remain cross-repo follow-up work.
+
 ## Next steps
 
 1. Verify the model endpoint's tool-calling capability per deployment

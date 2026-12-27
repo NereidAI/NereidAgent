@@ -33,7 +33,9 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from ..outbox.events import EventOutboxStore
 from .errors import MigrationError, MissionNotFound
+from .outbox_mapping import build_mission_event_envelope
 from . import states
 
 
@@ -70,6 +72,12 @@ class MissionStore:
         #: threads. Reentrant so service-level critical sections can call
         #: store methods that rely on the same lock in future.
         self.lock = threading.RLock()
+        # Same connection/lock so mission_events journal rows and event_outbox
+        # rows commit atomically. The outbox package has no reverse import of
+        # this store module.
+        self.outbox = EventOutboxStore(
+            conn, clock=clock, lock=self.lock, db_path=self.db_path
+        )
 
     # -- construction -----------------------------------------------------
     @classmethod
@@ -170,6 +178,23 @@ class MissionStore:
                     now,
                 ),
             )
+        # The Mission row, initial journal rows and their durable outbox
+        # events commit together. This closes the crash window where a Mission
+        # was visible but no accepted/received event had been persisted.
+        self.add_event(
+            mission_id,
+            states.EVENT_RECEIVED,
+            state=states.RECEIVED,
+            payload={"message_id": message_id, "idempotency_key": idempotency_key},
+            commit=False,
+        )
+        self.add_event(
+            mission_id,
+            states.EVENT_ACCEPTED,
+            state=states.ACCEPTED,
+            payload={"mission_hash": canonical_hash, "steps": len(normalized_steps)},
+            commit=False,
+        )
         self.conn.commit()
 
     @staticmethod
@@ -380,24 +405,43 @@ class MissionStore:
         state: str = "",
         step_id: str = "",
         payload: dict[str, Any] | None = None,
+        commit: bool = True,
     ) -> int:
-        cur = self.conn.execute(
-            """
-            INSERT INTO mission_events
-                (mission_id, event_type, state, step_id, payload_json, occurred_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (
-                mission_id,
-                event_type,
-                state,
-                step_id,
-                _dumps(payload or {}),
-                self._ts(),
-            ),
-        )
-        self.conn.commit()
-        return int(cur.lastrowid)
+        payload = payload or {}
+        occurred_at = self._ts()
+        with self.lock:
+            cur = self.conn.execute(
+                """
+                INSERT INTO mission_events
+                    (mission_id, event_type, state, step_id, payload_json, occurred_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    mission_id,
+                    event_type,
+                    state,
+                    step_id,
+                    _dumps(payload),
+                    occurred_at,
+                ),
+            )
+            journal_seq = int(cur.lastrowid)
+            envelope = build_mission_event_envelope(
+                self,
+                journal_seq=journal_seq,
+                mission_id=mission_id,
+                internal_type=event_type,
+                state=state,
+                step_id=step_id,
+                payload=payload,
+                occurred_at=occurred_at,
+            )
+            if envelope is not None:
+                # commit=False keeps journal + outbox in the same transaction.
+                self.outbox.append_event(envelope, commit=False)
+            if commit:
+                self.conn.commit()
+            return journal_seq
 
     def list_events(self, mission_id: str) -> list[dict[str, Any]]:
         rows = self.conn.execute(

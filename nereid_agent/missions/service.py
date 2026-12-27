@@ -39,6 +39,8 @@ class MissionService:
     ) -> None:
         self.store = store
         self.run_immediately = run_immediately
+        #: Optional ArtifactStore attached by main after migration 002 opens.
+        self.artifact_store: Any = None
         # The control plane owns the in-process cancel events/active registry
         # and opens short-lived independent SQLite control connections.
         self.control = control or MissionControl.from_store(store)
@@ -135,18 +137,9 @@ class MissionService:
             message_id=message_id,
             idempotency_key=idempotency_key,
         )
-        self.store.add_event(
-            mission["mission_id"],
-            states.EVENT_RECEIVED,
-            state=states.RECEIVED,
-            payload={"message_id": message_id, "idempotency_key": idempotency_key},
-        )
-        self.store.add_event(
-            mission["mission_id"],
-            states.EVENT_ACCEPTED,
-            state=states.ACCEPTED,
-            payload={"mission_hash": digest, "steps": len(normalized_steps)},
-        )
+        # received + accepted journal/outbox rows were inserted atomically by
+        # insert_mission_with_steps; persisted marks completion of the intake
+        # transaction sequence before synchronous execution begins.
         self.store.add_event(
             mission["mission_id"], states.EVENT_PERSISTED, state=states.ACCEPTED
         )

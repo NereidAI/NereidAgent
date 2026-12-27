@@ -18,6 +18,7 @@ from .confirm import Manager
 from .model import Client
 from .edgex import EdgexBackend
 from .link import LinkClient, MockLinkClient
+from .outbox import ArtifactStore
 from .missions import (
     DeliveryHandler,
     EdgeTokenAuthenticator,
@@ -62,6 +63,7 @@ class App:
             os.environ.get("NEREIDAGENT_AUDIT_PATH", "/app/data/audit.jsonl")
         )
         self.loop: Loop | None = None
+        self.artifact_store: ArtifactStore | None = None
 
     def create_and_run(self) -> int:
         _throttle_busy_watchers()
@@ -137,16 +139,35 @@ class App:
         mission_handler: DeliveryHandler | None = None
         mission_service: MissionService | None = None
         mission_db = os.environ.get("NEREIDAGENT_MISSION_DB", "/app/data/missions.db")
+        artifact_spool = os.environ.get(
+            "NEREIDAGENT_ARTIFACT_SPOOL", "/app/data/artifacts"
+        )
         edge_auth = EdgeTokenAuthenticator.from_env()
         try:
             mission_service = MissionService.open(mission_db, provider=provider)
+            # Outbox/audit/artifact local durable half. This only wires explicit
+            # replay/dispatch seams; no background thread or network client starts.
+            self.confirm.set_audit_sink(
+                mission_service.store.outbox.insert_audit_record
+            )
+            self.artifact_store = ArtifactStore(
+                mission_service.store.conn,
+                artifact_spool,
+                lock=mission_service.store.lock,
+                outbox=mission_service.store.outbox,
+                auditor=self.confirm,
+            )
+            mission_service.artifact_store = self.artifact_store
             mission_handler = DeliveryHandler(
                 mission_service,
                 authenticator=edge_auth,
                 confirm=self.confirm,
                 plan_executor=lambda plan: execute_plan(plan, provider, self.confirm),
             )
-            service.logger().info(f"mission store ready at {mission_db}")
+            service.logger().info(
+                f"mission/outbox store ready at {mission_db}; "
+                f"artifact spool at {artifact_spool}"
+            )
         except MissionError as exc:
             service.logger().error(
                 f"mission delivery disabled: {exc}. Initialize with: "

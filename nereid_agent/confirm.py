@@ -7,7 +7,7 @@ import json
 import secrets
 import threading
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 
 @dataclass
@@ -28,12 +28,23 @@ class Manager:
       ``{device_id, capability, canonical_hash}``.
     """
 
-    def __init__(self, audit_path: str = "") -> None:
+    def __init__(
+        self,
+        audit_path: str = "",
+        audit_sink: Callable[[dict[str, Any]], Any] | None = None,
+    ) -> None:
         self._lock = threading.Lock()
         self._pending: dict[str, Pending] = {}
         self._bound: dict[str, dict[str, Any]] = {}
         self._audit: list[str] = []
         self._audit_path = audit_path
+        #: Optional durable SQLite outbox sink. JSONL remains authoritative for
+        #: lightweight/no-DB deployments; when set, each record is also written
+        #: to audit_outbox + event_outbox in one SQLite transaction.
+        self._audit_sink = audit_sink
+
+    def set_audit_sink(self, sink: Callable[[dict[str, Any]], Any] | None) -> None:
+        self._audit_sink = sink
 
     # -- legacy raw-command tokens ---------------------------------------
     def issue(self, device: str, function: str, value: Any = None) -> str:
@@ -163,6 +174,10 @@ class Manager:
         with self._lock:
             self._audit.append(line)
             self._persist(line)
+            if self._audit_sink is not None:
+                # The sink owns its DB transaction and must persist the full
+                # v2 record before audit_event returns to the caller.
+                self._audit_sink(entry)
 
     def audit_log(self) -> list[str]:
         with self._lock:
