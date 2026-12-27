@@ -19,3 +19,4 @@ xmltodict
 requests
 websocket-client
 numpy<2
+isodate
