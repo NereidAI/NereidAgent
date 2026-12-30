@@ -20,3 +20,8 @@ requests
 websocket-client
 numpy<2
 isodate
+# anyio 4.17.0 declares requires-python >=3.11 and ships 3.12-only syntax
+# in its pytest plugin; the install above uses --ignore-requires-python
+# (needed for the mis-declared git deps), so pin the last 3.10-compatible
+# line explicitly.
+anyio<4.17
